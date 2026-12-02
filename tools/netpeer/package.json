@@ -1,0 +1,15 @@
+{
+  "name": "glimmerdeep-netpeer",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Test peer that speaks the Phaser version's MultiplayerSystem protocol over unmodified Trystero 0.27.0",
+  "type": "module",
+  "dependencies": {
+    "@noble/secp256k1": "^3.2.0",
+    "@roamhq/wrtc": "^0.10.0",
+    "@trystero-p2p/mqtt": "0.27.0",
+    "trystero": "0.27.0",
+    "ws": "^8.18.0"
+  }
+}
+

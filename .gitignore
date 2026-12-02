@@ -1,0 +1,28 @@
+# Build artifacts
+build/
+*.3dsx
+*.smdh
+*.elf
+*.map
+*.o
+*.d
+*.bin
+
+# Save files
+*.sav
+
+# Editor / IDE / OS
+compile_commands.json
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Co-op networking library (downloaded / built by tools/build_netlib.ps1)
+netlib/wiistero/
+netlib/build/
+netlib/lib/
+netlib/wiistero.mk
+netlib/build.log
+
+# Co-op test peer
+tools/netpeer/node_modules/

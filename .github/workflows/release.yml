@@ -1,0 +1,59 @@
+name: Build & Release Nintendo 3DS App
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-3ds:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitarm:latest
+
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git cmake ninja-build ca-certificates
+          cmake --version
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache co-op networking library
+        id: netlib-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            netlib/wiistero
+            netlib/build
+            netlib/lib
+          key: netlib-${{ hashFiles('netlib/CMakeLists.txt', 'tools/build_netlib.sh') }}
+
+      - name: Build Wiistero (co-op networking library)
+        if: steps.netlib-cache.outputs.cache-hit != 'true'
+        run: bash tools/build_netlib.sh
+
+      - name: Build glimmerdeep.3dsx
+        run: |
+          make -j"$(nproc)"
+          ls -lh glimmerdeep.3dsx glimmerdeep.smdh
+
+      - name: Upload app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: glimmerdeep-3ds
+          path: |
+            glimmerdeep.3dsx
+            glimmerdeep.smdh
+
+      - name: Attach app to GitHub Release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            glimmerdeep.3dsx

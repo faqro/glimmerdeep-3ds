@@ -1,0 +1,122 @@
+#pragma once
+#include <cstdint>
+
+enum class SceneId : uint8_t {
+    menu = 0,
+    game,
+    journal,
+    leaderboard,
+    settings,
+    gameover,
+    credits,
+    achievements,
+    nameentry,
+    coop,  // CO-OP menu: host / join / name / skin / signaling backend
+    lobby  // co-op lobby
+};
+
+struct RunResult {
+    bool victory = false;
+    int levelReached = 1;
+    uint32_t kills = 0;
+    uint32_t elapsedMs = 0;
+    int shards = 0;
+    int levelsCompleted = 0; // floors fully completed (7 on victory)
+    int roomsCompleted = 0;  // rooms visited and cleared across the whole run
+};
+
+// Easy: every hit on the player deals half damage (down to quarter hearts); healing is unchanged.
+enum class Difficulty : uint8_t { normal = 0, easy };
+
+class SceneManager {
+public:
+    void start(SceneId id);
+    // tutorialReturnToMenu: tutorial started from Settings > REPLAY TUTORIAL returns to the menu when finished/skipped
+    void startNewRun(bool tutorial, uint32_t seed, bool tutorialReturnToMenu = false);
+    // Co-op run (the lobby host's start message, or a joiner receiving it): the floor comes from the host's seed and level
+    void startMultiplayerRun(uint32_t seed, int levelIndex);
+    // Solo victory goes straight to the credits (CreditsScene), defeat to the game-over screen
+    void finishRun(const RunResult& res);
+    // End of a co-op run: no solo records are touched; shows the game over / credits scene and leaves the room
+    void finishMultiplayerRun(const RunResult& res);
+    // Tutorial exit door / SKIP: marks the tutorial complete, then menu (replay) or a fresh floor-1 run
+    void finishTutorial();
+    void update();
+    void render();
+
+    SceneId current() const { return current_; }
+    const RunResult& lastResult() const { return lastResult_; }
+    bool tutorialReturnToMenu() const { return tutorialReturnToMenu_; }
+    // True when the current run started with any cheat enabled (never recorded on the leaderboard / best time)
+    bool runUsedCheats() const { return runUsedCheats_; }
+    // Defeats are entered from the game-over screen (ENTER RUN), victories right after the final boss: both go through the name-entry screen.
+    bool canEnterLastRun() const { return !runUsedCheats_; }
+    void beginNameEntry(bool victory);
+    bool nameEntryIsVictory() const { return nameEntryVictory_; }
+    // Called by the name-entry screen. name = packed initials (0 = anonymous); skip = don't record a defeat at all.
+    void finishNameEntry(uint16_t name, bool skip);
+    bool lastRunEntered() const { return lastRunEntered_; }
+    int lastRunRank() const { return lastRunRank_; }
+    // Chosen on the PLAY prompt; stays in effect for the tutorial and the run that follows it
+    Difficulty difficulty() const { return difficulty_; }
+    void setDifficulty(Difficulty d) { difficulty_ = d; }
+
+private:
+    Difficulty difficulty_ = Difficulty::normal;
+    SceneId current_ = SceneId::menu;
+    RunResult lastResult_{};
+    bool tutorialReturnToMenu_ = false;
+    bool runUsedCheats_ = false;
+    bool nameEntryVictory_ = false;
+    bool lastRunEntered_ = false;
+    int lastRunRank_ = -1;
+    int recordAllRuns(uint16_t name);
+};
+
+extern SceneManager g_scenes;
+
+// Scene lifecycle hooks
+void menuSceneEnter();
+void menuSceneUpdate();
+void menuSceneRender();
+
+void gameSceneEnter(bool tutorial, uint32_t seed);
+void gameSceneEnterMultiplayer(uint32_t seed, int levelIndex);
+void gameSceneUpdate();
+void gameSceneRender();
+
+void journalSceneEnter();
+void journalSceneUpdate();
+void journalSceneRender();
+
+void leaderboardSceneEnter();
+void leaderboardSceneUpdate();
+void leaderboardSceneRender();
+
+void settingsSceneEnter();
+void settingsSceneUpdate();
+void settingsSceneRender();
+
+void gameoverSceneEnter();
+void gameoverSceneUpdate();
+void gameoverSceneRender();
+
+void creditsSceneEnter();
+void creditsSceneUpdate();
+void creditsSceneRender();
+
+void achievementsSceneEnter();
+void achievementsSceneUpdate();
+void achievementsSceneRender();
+
+void coopSceneEnter();
+void coopSceneUpdate();
+void coopSceneRender();
+
+void lobbySceneEnter();
+void lobbySceneUpdate();
+void lobbySceneRender();
+
+void nameentrySceneEnter();
+void nameentrySceneUpdate();
+void nameentrySceneRender();
