@@ -107,7 +107,7 @@ void frameTick() {
 int tier() { return std::max(0, baseTier() - s_penalty); }
 
 int rainDrops(bool acid) {
-    static const int normal[3] = { 14, 24, 34 }, acidic[3] = { 18, 30, 42 };
+    static const int normal[3] = { 7, 12, 17 }, acidic[3] = { 18, 30, 42 };
     return (acid ? acidic : normal)[tier()];
 }
 int rainSplashes() {

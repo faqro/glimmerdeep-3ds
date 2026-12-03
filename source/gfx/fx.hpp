@@ -22,7 +22,7 @@ void frameTick();                      // once per gameplay frame
 int tier();                            // effective tier right now
 
 // Budgets derived from the tier
-int rainDrops(bool acid);              // streaks of the level-1 / acid rain (Phaser 34 / 42)
+int rainDrops(bool acid);              // streaks of the level-1 / acid rain (level-1 rain is half of Phaser's old 34; acid 42)
 int rainSplashes();                    // simultaneous ground splashes (Phaser: unlimited)
 int windStreaks();                     // streaks of a wind gust (Phaser 24)
 int fireflies(bool bigRoom, bool level7); // ambient motes per room (Phaser 6, 18 in big rooms)

@@ -94,7 +94,7 @@ struct WindStreak {
     int16_t lifeMs = 0;
     int16_t maxLifeMs = 700;
 };
-static constexpr int MAX_RAIN_DROPS = 42; // Phaser: 34 (acid 42); Fx::rainDrops() picks how many are live
+static constexpr int MAX_RAIN_DROPS = 42; // Phaser: 17 (acid 42); Fx::rainDrops() picks how many are live
 static constexpr int MAX_WIND_STREAKS = 24;
 struct RainSplash {
     bool active = false;
@@ -170,6 +170,7 @@ static void netTagLoot(RoomData& r, LootSpawn& l);
 static void netOnLootPickup(RoomData& r, const LootSpawn& l);
 static void netOnCrateBroken(RoomData& r, int cx, int cy);
 static void netOnShopBuy(RoomData& r, int idx);
+static void netOnSpikeArmed(int idx);
 static bool netRedirectEnemyDamage(RoomData& r, EnemySpawn& e, int dmgQ4);
 static bool netOnLocalZeroHp();
 static bool netReviveAlly(const char* itemId, int amountHp, bool all);

@@ -234,6 +234,17 @@ static void netOnShopBuy(RoomData& r, int idx) {
     Net::g_net.broadcastInteract(j);
 }
 
+// This peer's player stepped on a spike trap: the others arm the same trap so they see it trigger (their own player takes the damage)
+static void netOnSpikeArmed(int idx) {
+    if (!netActive()) return;
+    RoomData& r = curRoom();
+    NJson j = netInteractBase("spike", r.gx, r.gy);
+    char key[8];
+    std::snprintf(key, sizeof(key), "%d", idx);
+    j.set("targetId", key);
+    Net::g_net.broadcastInteract(j);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Local player -> pstate
 // ---------------------------------------------------------------------------------------------
@@ -1125,6 +1136,12 @@ static void netHandleInteract(const NJson& ev, const std::string& from) {
         if (r == &curRoom()) redrawSubScreen();
     } else if (kind == "crate" && r) {
         netBreakCrateByKey(*r, target);
+    } else if (kind == "spike" && r) {
+        const int idx = std::atoi(target.c_str());
+        if (r == &curRoom() && idx >= 0 && idx < s_wSpikeCount && s_wSpikes[idx].state == 0) {
+            s_wSpikes[idx].state = 1;
+            s_wSpikes[idx].standMs = 500;
+        }
     } else if (kind == "enemy_hit") {
         netApplyEnemyHit(ev);
     } else if (kind == "enemy_move" && r) {

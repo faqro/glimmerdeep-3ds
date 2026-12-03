@@ -820,7 +820,7 @@ static void worldUpdate(int dt) {
             worldToast("Stabbed by spikes!", 9);
         };
         if (s.state == 0) {
-            if (onGrate) { s.state = 1; s.standMs = 500; }
+            if (onGrate) { s.state = 1; s.standMs = 500; netOnSpikeArmed(i); }
         } else if (s.state == 1) {
             s.standMs = (int16_t)(s.standMs - dt);
             if (s.standMs <= 0) {
