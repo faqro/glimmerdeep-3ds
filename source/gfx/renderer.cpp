@@ -5,14 +5,30 @@
 #include "sprites_all.h"
 #include "sprites_bosses.h"
 #include "nyar_art.hpp"
+#include "skin_art.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
 namespace Gfx {
 
 Renderer g_renderer;
+
+int skinIndexOf(const char* id) {
+    for (int i = 0; i < SkinArt::SKIN_COUNT; i++) {
+        if (std::strcmp(id, SkinArt::SKIN_IDS[i]) == 0) return i;
+    }
+    return -1;
+}
+
+int petIndexOf(const char* id) {
+    for (int i = 0; i < SkinArt::PET_COUNT; i++) {
+        if (std::strcmp(id, SkinArt::PETS[i].id) == 0) return i;
+    }
+    return -1;
+}
 
 namespace {
 
@@ -235,6 +251,44 @@ void Renderer::buildAtlas() {
     std::free(img);
 }
 
+void Renderer::buildSkinSheets() {
+    skinsLoaded_ = false;
+    FILE* f = std::fopen("romfs:/gfx/skins.dat", "rb");
+    if (!f) return;
+    constexpr int TW = 512, TH = 256, SKIN_W = 96, SKIN_H = 24, PET_W = 48, PET_H = 16, PET_Y = 168;
+    uint32_t* img = static_cast<uint32_t*>(std::calloc((size_t)TW * TH, 4));
+    uint8_t head[6];
+    bool ok = img && std::fread(head, 1, 6, f) == 6 && std::memcmp(head, "GSKN", 4) == 0 && head[4] == SkinArt::SKIN_COUNT && head[5] == SkinArt::PET_COUNT;
+    for (int s = 0; ok && s < SkinArt::SKIN_COUNT + SkinArt::PET_COUNT; s++) {
+        const bool pet = s >= SkinArt::SKIN_COUNT;
+        const int w = pet ? PET_W : SKIN_W, h = pet ? PET_H : SKIN_H;
+        const int n = pet ? s - SkinArt::SKIN_COUNT : s;
+        const int dx = pet ? (n % 10) * PET_W : (n % 5) * SKIN_W, dy = pet ? PET_Y + (n / 10) * PET_H : (n / 5) * SKIN_H;
+        uint8_t colours;
+        uint8_t rgba[255 * 4];
+        static uint8_t idx[SKIN_W * SKIN_H];
+        ok = std::fread(&colours, 1, 1, f) == 1 && std::fread(rgba, 4, colours, f) == colours && std::fread(idx, 1, (size_t)w * h, f) == (size_t)w * h;
+        if (!ok) break;
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                const uint8_t k = idx[y * w + x];
+                if (k == 0 || k > colours) continue;
+                const uint8_t* c = &rgba[(k - 1) * 4];
+                img[(dy + y) * TW + dx + x] = texel(c[0], c[1], c[2], c[3]);
+            }
+    }
+    std::fclose(f);
+    if (ok && createTexture(skinTex_, TW, TH)) {
+        uploadImage(skinTex_, img, TW, TH);
+        for (int i = 0; i < TW * TH; i++) {
+            if (img[i] & 0xFF) img[i] |= 0xFFFFFF00u;
+        }
+        skinsLoaded_ = createTexture(skinWhite_, TW, TH);
+        if (skinsLoaded_) uploadImage(skinWhite_, img, TW, TH);
+    }
+    std::free(img);
+}
+
 void Renderer::buildSplash() {
     const uint8_t* tiles = reinterpret_cast<const uint8_t*>(splashTiles);
     std::memset(splashIdx_, 0, sizeof(splashIdx_));
@@ -327,6 +381,7 @@ bool Renderer::init() {
     resetRoomPalette();
     createTexture(roomTex_, 256, 64);
     buildAtlas();
+    buildSkinSheets();
     buildSplash();
     buildGlow();
     return true;
@@ -425,7 +480,7 @@ void Renderer::beginFrame() {
 
 void Renderer::drawQuad(const Quad& q) {
     setBlend(q.add != 0);
-    C2D_Image img = { q.glow ? &glowTex_ : (q.white ? &atlasWhite_ : &atlas_), &q.sub };
+    C2D_Image img = { q.glow ? &glowTex_ : (q.sheet ? (q.white ? &skinWhite_ : &skinTex_) : (q.white ? &atlasWhite_ : &atlas_)), &q.sub };
     C2D_DrawParams p = { { q.x, q.y, q.w, q.h }, { q.w * 0.5f, q.h * 0.5f }, 0.0f, q.rot };
     C2D_ImageTint tint;
     C2D_PlainImageTint(&tint, q.color, 1.0f);

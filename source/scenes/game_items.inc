@@ -187,7 +187,7 @@ static bool useWanderingEyeWallBreak(int slotIdx) {
     return true;
 }
 
-static void triggerStarBomb(int x, int y) {
+static void triggerStarBomb(int x, int y, bool visualOnly) {
     RoomData& r = curRoom();
     g_audio.playSfx(SfxId::explosion);
     triggerShake(180, 4);
@@ -202,6 +202,9 @@ static void triggerStarBomb(int x, int y) {
     s_bombFx[slot].y = (int16_t)y;
     s_bombFx[slot].ageMs = 0;
     s_bombFx[slot].seed = s_frame * 2654435761u + (uint32_t)(x * 31 + y * 17);
+
+    // A teammate's bomb only shows here; their own game applies the damage and breaks the walls
+    if (visualOnly) return;
 
     for (int i = 0; i < r.enemyCount; i++) {
         if (r.enemies[i].alive && iDistSq(r.enemies[i].x - x, r.enemies[i].y - y) <= 68 * 68) {
@@ -283,6 +286,13 @@ static void useConsumable(int slotIdx) {
     bool lunar = (s_floor.modifier == Data::LevelModifierId::lunar_bloom);
     int16_t orbSpr = (int16_t)(Assets::findProjSprite("proj_orb") - Assets::PROJ_BASE);
     char msg[64];
+
+    // Effects shown to the other players as an `attack` event carrying the item id (the ones with positions send them below)
+    static constexpr const char* kSharedFx[] = { "heartdew_potion", "fairy_dust", "moonmilk", "starlight_brew", "starlight_flask", "everheart_elixir",
+                                                  "titan_shroom", "lucky_backpack", "gravity_jar", "chrono_hourglass", "decoy_plush" };
+    for (const char* id : kSharedFx) {
+        if (cid == id) netBroadcastItemFx(item.id);
+    }
 
     if (cid == "heartdew_potion") {
         int heal = lunar ? 6 : 4;
@@ -406,6 +416,7 @@ static void useConsumable(int slotIdx) {
             if (itemPointSolid(r, cx, cy)) break;
             destX = cx; destY = cy;
         }
+        netBroadcastItemFx("blink_scroll", px, py, destX, destY);
         itemBurst(px, py, 0xc084fc, 10);
         s_player.xFx = toFx(destX);
         s_player.yFx = toFx(destY);
@@ -454,6 +465,7 @@ static void useConsumable(int slotIdx) {
             destX = cx; destY = cy;
             hookX = cx; hookY = cy;
         }
+        netBroadcastItemFx("grappling_hook", px, py, hookX, hookY, (bestIdx < 0 && wallHit) ? 1 : 0);
         s_grappleLineMs = 140;
         s_grappleX1 = px; s_grappleY1 = py;
         s_grappleX2 = hookX; s_grappleY2 = hookY;
@@ -480,8 +492,10 @@ static void useConsumable(int slotIdx) {
             int pull = std::max(0, std::min(54, d - 18));
             int nx = clampInt(e.x + toInt(fxCos(a) * pull), 22, std::max(22, roomW - 22));
             int ny = clampInt(e.y + toInt(fxSin(a) * pull), 22, std::max(22, roomH - 22));
-            if (!itemPointSolid(r, nx, ny)) placeEnemy(e, nx, ny);
+            const bool pulled = !itemPointSolid(r, nx, ny);
+            if (pulled) placeEnemy(e, nx, ny);
             if (e.slowMs < 3500) e.slowMs = 3500;
+            netEnemyMove(r, e, pulled ? nx : -1, pulled ? ny : -1);
         }
         showToast("Gravity Jar pulled foes in!", Gfx::COL_VIOLET);
     } else if (cid == "chaos_dice") {
@@ -489,6 +503,7 @@ static void useConsumable(int slotIdx) {
         s_chaosDiceX = px;
         s_chaosDiceY = py;
         int roll = itemRand(4);
+        if (roll != 3) netBroadcastItemFx("chaos_dice", px, py, -1, -1, roll);
         if (roll == 0) {
             int converted = 0;
             for (auto& pr : s_projs) {
@@ -535,6 +550,7 @@ static void useConsumable(int slotIdx) {
             int tx = (targetIdx >= 0) ? r.enemies[targetIdx].x : clampInt(px + toInt(fxCos(s_player.aimAngle) * 44), 24, std::max(24, roomW - 24));
             int ty = (targetIdx >= 0) ? r.enemies[targetIdx].y : clampInt(py + toInt(fxSin(s_player.aimAngle) * 44), 24, std::max(24, roomH - 24));
             s_chaosBoltX = tx; s_chaosBoltY = ty;
+            netBroadcastItemFx("chaos_dice", px, py, tx, ty, 3);
             s_chaosBoltMs = 240;
             itemBurst(tx, ty, 0x6ef3ff, 14);
             triggerShake(110, 3);
@@ -571,6 +587,7 @@ static void useConsumable(int slotIdx) {
                 e.bubbleDriftVyFx = 0;
             }
             itemBurst(e.x, e.y, 0x6ef3ff, 6);
+            netEnemyMove(r, e, -1, -1);
         }
         addStatus(s_player, StatusId::sparkling, 5000);
         addStatus(s_player, StatusId::moonblessed, 5000);
@@ -588,9 +605,11 @@ static void useConsumable(int slotIdx) {
             EnemySpawn& e = r.enemies[nearest];
             int tx = clampInt(e.x, 20, std::max(20, roomW - 20));
             int ty = clampInt(e.y, 20, std::max(20, roomH - 20));
+            netBroadcastItemFx("swap_orb", px, py, tx, ty);
             s_player.xFx = toFx(tx);
             s_player.yFx = toFx(ty);
             placeEnemy(e, px, py);
+            netEnemyMove(r, e, px, py);
             s_player.invulnMs = (int16_t)std::max((int)s_player.invulnMs, 450);
             itemBurst(tx, ty, 0x6ef3ff, 10);
             itemBurst(px, py, 0xf49ac1, 10);

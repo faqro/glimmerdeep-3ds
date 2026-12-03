@@ -85,7 +85,10 @@ public:
     // Sprite queue (reset by beginFrame, drawn and depth-sorted by endFrame)
     void beginFrame();
     int oamFree() const { return MAX_SPRITES - count_; } // unused sprite entries this frame
-    void drawTopPlayer(int x, int y, int frame, bool flipX, bool hitFlash, bool giant = false);
+    void drawTopPlayer(int x, int y, int frame, bool flipX, bool hitFlash, bool giant = false, int skin = -1);
+    // Co-op teammates' pets (visual only): `pet` indexes SkinArt::PETS, frame 0..2 (see tools/export_assets.mjs). `scale` is Phaser's setScale,
+    // `ghost` the 0.86 alpha of the spectral pets; depth is Phaser depth x 1000.
+    void drawTopPet(int x, int y, int pet, int frame, bool flipX, float scale, bool ghost, int depth, int prio);
     void drawTopEnemy(int x, int y, int spriteIdx, int frame, bool flipX = false, bool hitFlash = false);
     void drawTopBoss(int x, int y, int spriteIdx, int frame, bool flipX);
     void drawTopItem(int x, int y, int itemIconIdx, int16_t angle = 0, bool rotate = false, int scale256 = 256);
@@ -174,6 +177,7 @@ private:
         uint8_t white;         // 1 = draw from the white silhouette atlas (flat colours)
         uint8_t add;           // 1 = additive blending (SRC_ALPHA, ONE)
         uint8_t glow;          // 1 = sample the 64x64 linear-filtered glow texture instead of the atlas
+        uint8_t sheet;         // 1 = sample the co-op skin / pet sheet instead of the atlas
     };
     // Pixel rectangle of a sprite in the atlas
     struct Cell { uint16_t x, y; uint8_t w, h; };
@@ -197,6 +201,10 @@ private:
     C3D_RenderTarget* topTarget_ = nullptr;
     C3D_RenderTarget* botTarget_ = nullptr;
     C3D_Tex atlas_{}, atlasWhite_{}, roomTex_{}, splashTex_{}, glowTex_{};
+    // Skins and pets of the other co-op players (romfs:/gfx/skins.dat): 512x256, skin sheets of 96x24 five per row from y 0, pet sheets of 48x16 ten per row from y 168
+    C3D_Tex skinTex_{}, skinWhite_{};
+    bool skinsLoaded_ = false;
+    uint8_t sheet_ = 0; // set around an emit call to draw from the skin / pet sheet
     bool blendAdd_ = false;
     uint8_t splashIdx_[256 * 256];
     uint16_t splashPal_[256];
@@ -209,6 +217,7 @@ private:
     void paintProcedural(uint32_t* img);
     void buildSplash();
     void buildGlow();
+    void buildSkinSheets();
     void setBlend(bool additive);
     void resetBlend();
     void rebuildSplashTexture();
@@ -232,5 +241,9 @@ private:
     void flushSprites(int firstPrio, int lastPrio);
 };
 extern Renderer g_renderer;
+
+// Index of a Phaser skin / pet id in the co-op skin sheets (-1 when unknown, e.g. "none" or a skin newer than this build)
+int skinIndexOf(const char* id);
+int petIndexOf(const char* id);
 
 } // namespace Gfx

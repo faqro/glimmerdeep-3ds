@@ -929,7 +929,8 @@ static uint32_t enemyTintFor(const EnemySpawn& e, int di) {
 static void drawEnemyEntity(const EnemySpawn& e, const Data::EnemyDef* def, int ex, int ey, int spriteIdx) {
     int di = def ? (int)(def - &Data::ENEMIES[0]) : -1;
     int frame = (di == EI("tutorial_dummy")) ? 0 : (int)((s_eTimeMs / 280u) & 1u);
-    Gfx::g_renderer.drawTopEnemyFx(ex, ey, spriteIdx, frame, false, enemyTintFor(e, di), e.isElite ? 346 : 256, e.hitFlashMs > 0);
+    const uint32_t tint = (s_netFollowerView && e.netTint) ? e.netTint : enemyTintFor(e, di);
+    Gfx::g_renderer.drawTopEnemyFx(ex, ey, spriteIdx, frame, false, tint, e.isElite ? 346 : 256, e.hitFlashMs > 0);
 }
 
 static void drawEnemyProj(const Projectile& pr, int sx, int sy) {

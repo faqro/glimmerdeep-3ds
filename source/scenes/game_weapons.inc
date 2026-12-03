@@ -187,6 +187,7 @@ Projectile* wNewProj(fx32 x, fx32 y, int16_t ang, int speedPx, int dmgQ4, int16_
         pr.active = true;
         pr.fromPlayer = true;
         pr.visualOnly = s_netVisualProj;
+        pr.netOwner = s_netVisualProj ? s_netReplayOwner : 0;
         pr.xFx = x;
         pr.yFx = y;
         pr.vxFx = fxMul(fxCos(ang), spdFx);
@@ -275,6 +276,7 @@ void wQueueWhipPull(RoomData& r, int idx, int px, int py) {
     int tx = clampInt(e.x + toInt(fxCos(a) * pullDist), minX, std::max(minX, W - 22));
     int ty = clampInt(e.y + toInt(fxSin(a) * pullDist), 22, std::max(22, H - 22));
     s_whipPulls[idx] = { true, false, 75, 0, 0, 0, (int16_t)tx, (int16_t)ty };
+    netEnemyMove(r, e, tx, ty);
 }
 
 // Enemy shield orbs (Crystal Guardian) reflect player projectiles
@@ -1053,6 +1055,7 @@ void wUpdateHeldWeapons(RoomData& r) {
 
     if (w && holding && w->style == WStyle::beam_prism) {
         s_beamActive = true;
+        netBroadcastHeldAttack(W_DT);
         if (s_beamDamageTickMs == 0) g_audio.playSfx(SfxId::laser_powerup);
         fx32 c = fxCos(s_player.aimAngle), s = fxSin(s_player.aimAngle);
         s_beamEndX = px + toInt(c * w->range);
@@ -1114,6 +1117,7 @@ void wUpdateHeldWeapons(RoomData& r) {
         }
     } else if (w && holding && w->style == WStyle::flamethrower) {
         flameOn = true;
+        netBroadcastHeldAttack(W_DT);
         fx32 c = fxCos(s_player.aimAngle), s = fxSin(s_player.aimAngle);
         int maxReach = wRayReach(r, px, py, c, s, w->range, 4);
         s_flameFxAccumMs += W_DT;

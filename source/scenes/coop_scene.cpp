@@ -177,8 +177,9 @@ void coopSceneUpdate() {
 
 void coopSceneRender() {
     Gfx::g_renderer.beginFrame();
-    Gfx::g_renderer.setPlayerTintRgb(Net::paletteTint(g_net.settings().paletteId));
-    Gfx::g_renderer.drawTopPlayer(128, 20, ((int)(osGetTime() / 380)) & 1, false, false);
+    const int skin = Gfx::skinIndexOf(g_net.settings().paletteId.c_str());
+    Gfx::g_renderer.setPlayerTintRgb(skin >= 0 ? 0 : Net::paletteTint(g_net.settings().paletteId));
+    Gfx::g_renderer.drawTopPlayer(128, 20, ((int)(osGetTime() / 380)) & 1, false, false, false, skin);
     Gfx::g_renderer.setPlayerTintRgb(0);
     Gfx::g_renderer.endFrame();
 }
@@ -362,8 +363,9 @@ void lobbySceneRender() {
     Gfx::g_renderer.beginFrame();
     int row = 6;
     for (const auto& p : g_net.players) {
-        Gfx::g_renderer.setPlayerTintRgb(Net::paletteTint(p.paletteId));
-        Gfx::g_renderer.drawTopPlayer(8 * 3 + 4, row * 8 + 8, ((int)(osGetTime() / 380)) & 1, false, false);
+        const int skin = Gfx::skinIndexOf(p.paletteId.c_str());
+        Gfx::g_renderer.setPlayerTintRgb(skin >= 0 ? 0 : Net::paletteTint(p.paletteId));
+        Gfx::g_renderer.drawTopPlayer(8 * 3 + 4, row * 8 + 8, ((int)(osGetTime() / 380)) & 1, false, false, false, skin);
         row += 3;
     }
     Gfx::g_renderer.setPlayerTintRgb(0);

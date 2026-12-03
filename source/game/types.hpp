@@ -107,6 +107,8 @@ struct EnemySpawn {
     int16_t telegraphMs = 0;
     int16_t repositionMs = 0;
     int16_t frostSlowMs = 0;
+    int16_t netHitGuardMs = 0; // co-op follower: window after the local player's own hit in which the synced hp drop is not announced again
+    uint32_t netTint = 0;      // co-op follower: tint of the simulating peer's sprite (attack wind-ups / telegraphs), 0 = none
     int16_t slowFxMs = 0;
     int16_t burnFxMs = 0;
     int16_t oozeTrailMs = 0;
@@ -310,6 +312,7 @@ struct Projectile {
     bool netSynced = false;
     bool visualOnly = false; // co-op: a teammate's shot, replayed for show only (the shooter's own game applies the damage)
     uint32_t netId = 0;
+    uint32_t netOwner = 0; // co-op: FNV hash of the peer whose shot a visualOnly projectile shows (0 = none)
     int32_t netTxFx = 0;
     int32_t netTyFx = 0;
 };

@@ -13,6 +13,7 @@
 #include "../game/dungeon_gen.hpp"
 #include "../game/items.hpp"
 #include "game_hud.hpp"
+#include "../gfx/skin_art.hpp"
 #include "../game/puzzles.hpp"
 #include "../game/achievements.hpp"
 #include "../gfx/nyar_art.hpp"
@@ -61,6 +62,7 @@ struct DecoyPlush {
     int16_t x = 0;
     int16_t y = 0;
     int16_t timerMs = 0;
+    bool visual = false; // a teammate's plush: its blast is only shown
 };
 static constexpr int MAX_DECOYS = 4;
 static DecoyPlush s_decoys[MAX_DECOYS];
@@ -72,6 +74,7 @@ struct MeteorStrike {
     int16_t blazeMs = 0;
     int16_t mx = 0;
     int16_t my = 0;
+    bool visual = false; // a teammate's meteor: only shown
 };
 static constexpr int MAX_METEORS = 6;
 static MeteorStrike s_meteors[MAX_METEORS];
@@ -146,6 +149,7 @@ static SummonedSkeleton s_skeletons[MAX_SKELETONS];
 
 static Projectile s_projs[MAX_PROJECTILES];
 static bool s_netVisualProj = false; // wNewProj marks the shots it spawns as visual-only while a teammate's attack is replayed
+static uint32_t s_netReplayOwner = 0; // hash of the teammate whose attack is being replayed (Projectile::netOwner)
 static Particle s_parts[MAX_PARTICLES];
 static uint32_t s_netProjSerial = 0;
 static bool s_isTutorial = false;
@@ -172,6 +176,11 @@ static bool netReviveAlly(const char* itemId, int amountHp, bool all);
 static void netReviveLongestDownedOnBossDefeat();
 static void netEndRun(bool victory, bool announce);
 static void netBroadcastAttack();
+static bool s_netFollowerView = false; // co-op: this peer shows a room another peer simulates (set by netUpdate)
+static int s_netTetherX = 0, s_netTetherY = 0; // where the simulating peer's life-drain tether ends (their player)
+static void netEnemyMove(RoomData& r, EnemySpawn& e, int x, int y);
+static void netBroadcastItemFx(const char* itemId, int x = -1, int y = -1, int tx = -1, int ty = -1, int roll = -1);
+static void netBroadcastHeldAttack(int dt);
 static void netUpdate(int dt);
 static void netRenderRemoteSlashes(int camX, int camY);
 static void netUpdateVisualProjectile(Projectile& pr, RoomData& r);
@@ -186,7 +195,7 @@ static void netUpdateSyncedProjectile(Projectile& pr, int dt);
 static bool netHostMayAdvance();
 static void netChangeFloor(int levelIndex, uint32_t seed);
 static void showFloorToast();
-static void triggerStarBomb(int x, int y);
+static void triggerStarBomb(int x, int y, bool visualOnly = false);
 static void resetItemRoomState();
 static void triggerStarseed();
 static void onRoomClearedArtifacts();
@@ -1539,6 +1548,7 @@ static void updatePlayerMotion(RoomData& r) {
             consumeUse(s_player, cometIdx, 1);
             s_cometTrailActiveMs = 240;
             s_cometTrailAccumMs = 20;
+            netBroadcastItemFx("tiny_comet");
             redrawSubScreen();
         }
     }
@@ -1945,7 +1955,8 @@ void gameSceneUpdate() {
         d.timerMs -= DT_MS;
         if (d.timerMs <= 0) {
             d.active = false;
-            detonateBombAt(curRoom(), d.x, d.y);
+            if (d.visual) triggerStarBomb(d.x, d.y, true);
+            else detonateBombAt(curRoom(), d.x, d.y);
         }
     }
     for (int mIdx = 0; mIdx < MAX_METEORS; mIdx++) {
@@ -1964,7 +1975,7 @@ void gameSceneUpdate() {
                 triggerShake(120, 4);
                 spawnBurst(m.mx, m.my, 0xff6b35, 16);
                 spawnFireParticles(m.mx, m.my, 5);
-                for (int i = 0; i < rm.enemyCount; i++) {
+                for (int i = 0; i < rm.enemyCount && !m.visual; i++) {
                     if (rm.enemies[i].alive && iDistSq(rm.enemies[i].x - m.mx, rm.enemies[i].y - m.my) <= 44 * 44) {
                         damageEnemy(rm, rm.enemies[i], 6 * 4); // 6.0 dmg
                     }
@@ -1991,6 +2002,7 @@ void gameSceneUpdate() {
                     m.my = (int16_t)clampInt(toInt(s_player.yFx) + oy, 32, maxY);
                 }
                 m.fallMs = 260;
+                netBroadcastItemFx("meteor_whistle", m.mx, m.my);
             }
         }
     }
@@ -2075,7 +2087,10 @@ void gameSceneUpdate() {
         if (!pr.active) continue;
         pr.lifeMs -= DT_MS;
         if (pr.lifeMs <= 0) {
-            if (pr.isBomb) detonateBombAt(r, toInt(pr.xFx), toInt(pr.yFx));
+            if (pr.isBomb) {
+                if (pr.visualOnly) triggerStarBomb(toInt(pr.xFx), toInt(pr.yFx), true);
+                else detonateBombAt(r, toInt(pr.xFx), toInt(pr.yFx));
+            }
             else if (!pr.fromPlayer && (pr.sporeBurst || pr.slimeSplatter)) enemyProjExpire(pr);
             else if (pr.bubbled) spawnBurst(toInt(pr.xFx), toInt(pr.yFx), 0x6ef3ff, 4);
             pr.active = false;
@@ -2270,7 +2285,9 @@ void gameSceneRender() {
     int sx = px - camX;
     int sy = py - camY;
     netDrawRemotePlayers(camX, camY, pTint);
-    Gfx::g_renderer.drawTopPlayer(sx, sy, s_player.downed ? 5 : s_player.animFrame, s_player.flipX, (s_playerHitFlashMs > 0), isGiant);
+    // In co-op the teammates see this player's chosen skin, so it is drawn with it here too
+    const int ownSkin = netActive() ? Gfx::skinIndexOf(Net::g_net.localPaletteId.c_str()) : -1;
+    Gfx::g_renderer.drawTopPlayer(sx, sy, s_player.downed ? 5 : s_player.animFrame, s_player.flipX, (s_playerHitFlashMs > 0), isGiant, ownSkin);
     int rx = sx + toInt(fxCos(s_player.aimAngle) * 18);
     int ry = sy + toInt(fxSin(s_player.aimAngle) * 18);
     Gfx::g_renderer.drawTopReticle(rx, ry);

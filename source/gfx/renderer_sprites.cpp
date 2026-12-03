@@ -3,6 +3,7 @@
 #include "renderer.hpp"
 #include "asset_ids.hpp"
 #include "nyar_art.hpp"
+#include "skin_art.hpp"
 #include "../core/fixed.hpp"
 #include <algorithm>
 #include <cmath>
@@ -61,13 +62,14 @@ Renderer::Quad* Renderer::push(bool sub, const Cell& c, float cx, float cy, floa
     q->h = h;
     q->rot = rot;
     q->color = color32(tintRgb, alpha);
-    makeSubTex(q->sub, 512, 512, c.x, c.y, c.w, c.h);
+    makeSubTex(q->sub, 512, sheet_ ? 256 : 512, c.x, c.y, c.w, c.h);
     if (flip) std::swap(q->sub.left, q->sub.right);
     q->depth = depth;
     q->prio = (uint8_t)prio;
     q->white = white ? 1 : 0;
     q->add = 0;
     q->glow = 0;
+    q->sheet = sheet_;
     return q;
 }
 
@@ -186,12 +188,28 @@ void Renderer::drawTopEnvEx(int x, int y, int envIdx, const SpriteFx& fxIn) {
     emitCell(x, y, cellOf(envIdx), fx, fx.fill ? 0xFFFFFF : (fx.tint ? fx.tint : tintRgb_), fx.fill, 1);
 }
 
-void Renderer::drawTopPlayer(int x, int y, int frame, bool flipX, bool hitFlash, bool giant) {
+void Renderer::drawTopPlayer(int x, int y, int frame, bool flipX, bool hitFlash, bool giant, int skin) {
     SpriteFx fx;
     fx.flipX = flipX;
     fx.depth = 6000 + y + camY_ + 6;
     if (giant) fx.scaleX = fx.scaleY = 474; // Phaser setScale(1.85)
+    if (skin >= 0 && skinsLoaded_ && skin < SkinArt::SKIN_COUNT) {
+        // The skin's own 16x24 frame replaces the lavender base sprite (the sheet holds the real Phaser art, no tint needed)
+        const Cell c = { (uint16_t)((skin % 5) * 96 + (frame % 6) * 16), (uint16_t)((skin / 5) * 24), 16, 24 };
+        sheet_ = 1;
+        emitCell(x, y, c, fx, hitFlash ? 0xFFFFFF : playerTintRgb_, hitFlash, wallPrio(x, y));
+        sheet_ = 0;
+        return;
+    }
     emitCell(x, y, cellOf(Assets::PLAYER_BASE + (frame % 6) * 2), fx, hitFlash ? 0xFFFFFF : playerTintRgb_, hitFlash, wallPrio(x, y));
+}
+
+void Renderer::drawTopPet(int x, int y, int pet, int frame, bool flipX, float scale, bool ghost, int depth, int prio) {
+    if (!skinsLoaded_ || pet < 0 || pet >= SkinArt::PET_COUNT) return;
+    const Cell c = { (uint16_t)((pet % 10) * 48 + (frame % 3) * 16), (uint16_t)(168 + (pet / 10) * 16), 16, 16 };
+    sheet_ = 1;
+    emitProc(x, y, c, scale, 0.0f, 0, ghost ? 219 : 255, depth, prio, flipX);
+    sheet_ = 0;
 }
 
 void Renderer::drawTopEnemy(int x, int y, int spriteIdx, int frame, bool flipX, bool hitFlash) {

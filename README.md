@@ -107,11 +107,21 @@ protocol (app id `glimmerdeep-roguelike-v1`, room `gd-<code>`, the same lobby / 
 host migration) over [Wiistero](https://github.com/faqro/wiistero).
 
 - **CREATE CO-OP** shows a 4-letter code; friends enter it under **JOIN CO-OP** (3DS keyboard) or in the browser's lobby. Everyone presses READY, the host presses START RUN.
-- **NAME / SKIN / NET** set your name, your skin (tints the player sprite) and the signaling backend (Nostr or MQTT). The setting only chooses which backend goes first: if its relays are unreachable (3 s) or a joining client finds no host (10 s), the other backend is tried automatically, like the browser lobby, before the lobby reports a failure. The TRY MQTT/NOSTR button switches by hand.
+- **NAME / SKIN / NET** set your name, your skin (one of the eight classic skins; the player sprite is drawn in it) and the signaling backend (Nostr or MQTT). The setting only chooses which backend goes first: if its relays are unreachable (3 s) or a joining client finds no host (10 s), the other backend is tried automatically, like the browser lobby, before the lobby reports a failure. The TRY MQTT/NOSTR button switches by hand.
 - In a run: teammates are drawn in the same room; the earliest-joined player in a room simulates its enemies, the others follow and send their damage to that player (the Phaser rules). Loot,
   crates, shop purchases, healing pillars, floor changes (the host takes the portal once the others are in the boss room), downed players, revives (Revive Totem, Necromancy Altar, pillars, boss
   defeat) and "everyone is down" game over are shared. Teammates' weapon attacks (swings, thrusts, whips and shots, including the syringe) are replayed visually from their `attack` events; the
-  damage itself still arrives as `enemy_hit` messages. The Phaser protocol does not broadcast other consumables (star bomb etc.), so those cannot be shown. Co-op runs are not recorded in the leaderboard or the run history.
+  damage itself still arrives as `enemy_hit` messages. Teammates are drawn with the skin they picked (all classic and DLC skins) and their pet follows them, both exactly as in the browser; a 3DS can only
+  choose the classic skins and has no pet of its own. The art comes from `romfs/gfx/skins.dat` and `source/gfx/skin_art.hpp`, regenerated from the Phaser sources by `tools/export_assets.mjs`
+  (`GD_SKINS_ONLY=1 node tools/export_assets.mjs` rewrites just those two files). Fist punches and the held Flamethrower / beam weapons are broadcast too (the latter as an `attack` pulse every 100 ms while the button is held). Hit
+  flashes, Sluggish / burning tints and particles, and enemy status effects (slowed, burning, frozen, bubbled) are shown on every peer: players' come from their `pstate`, enemies' from optional
+  `slowedMs` / `burningMs` / `frostSlowMs` / `windSlowMs` / `frozenMs` / `bubbledMs` fields on the `rsync` enemies and a `status` object on `enemy_hit`.
+  Every shot a player fires (weapons, star bomb, fireworks, hit effects...) is listed in the `projectiles` field of their live `pstate`, so all peers draw all of them; the replayed `attack` events
+  just make them appear sooner and are merged with the listed copies. Consumables and items with a visible effect (potions, blink, grapple, swap orb, chaos dice, decoy, meteors, Tiny Comet trail...)
+  are sent as an `attack` event whose `weaponId` is the item id (optional `tx`, `ty`, `roll`); the other peers only show the effect. Items that move or afflict enemies (gravity jar, hourglass,
+  swap orb, whip) send an `enemy_move` interact event so the room's simulator applies them. The simulator's `rsync` also carries an optional `fx` object (Clockwork Witch laser `w`, Everheart thorns /
+  shockwaves / tether `h`, Nyarlathotep arm and beam `n`, slime puddles `sp`) and a per-enemy `tn` tint (attack wind-ups), so the other peers draw those attacks and are hurt by the beams, thorns and
+  shockwaves they can see. Still simulator-only: the Nyarlathotep arm's grab / throw, the falling item rain and the summoning circle. Co-op runs are not recorded in the leaderboard or the run history.
 - Settings are stored in `sdmc:/3ds/glimmerdeep/net.cfg` (plain `key=value`: `name`, `palette`, `backend`, `nostr_relays`, `mqtt_brokers`, `verify_tls`, `verbose_log`). The default relays are a subset of the
   Phaser version's lists. `net.log` in the same folder has the connection log; the console's wall clock does not need to be right (Wiistero learns the offset from the relays).
 - The player identity is kept in `identity.key` next to it.

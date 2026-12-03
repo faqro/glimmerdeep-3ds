@@ -1306,7 +1306,10 @@ static void bossDrawEffects(const RoomData& r, int camX, int camY) {
             int rad = p.radQ8 >> 8;
             bRing(p.x - camX, p.y - camY, rad, std::max(8, std::min(20, rad / 5)), 0xff47b6);
         }
-        if (s.tetherMs > 0) bLine(boss->x - camX, boss->y - camY, toInt(s_player.xFx) - camX, toInt(s_player.yFx) - camY, 10, 0xff47b6);
+        if (s.tetherMs > 0) {
+            const int tx = s_netFollowerView ? s_netTetherX : toInt(s_player.xFx), ty = s_netFollowerView ? s_netTetherY : toInt(s_player.yFx);
+            bLine(boss->x - camX, boss->y - camY, tx - camX, ty - camY, 10, 0xff47b6);
+        }
     }
 
     if (boss && bi == 6) {
