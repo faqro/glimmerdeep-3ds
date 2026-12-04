@@ -17,12 +17,8 @@ compile_commands.json
 .DS_Store
 Thumbs.db
 
-# Co-op networking library (downloaded / built by tools/build_netlib.ps1)
-netlib/wiistero/
-netlib/build/
-netlib/lib/
-netlib/wiistero.mk
-netlib/build.log
+# Co-op networking library (the pre-built Wiistero pack, downloaded by tools/fetch_wiistero.ps1)
+netlib/
 
 # Co-op test peer
 tools/netpeer/node_modules/

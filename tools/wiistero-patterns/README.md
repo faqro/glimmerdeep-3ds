@@ -18,13 +18,13 @@ game in step); it is not part of the 3DS build.
 ## Building and running the tests (desktop)
 
 ```sh
-cmake -S tools/wiistero-patterns -B build-patterns -DWIISTERO_DIR=<path to a Wiistero checkout>
+cmake -S tools/wiistero-patterns -B build-patterns      # add -DWIISTERO_DIR=<path to a Wiistero checkout> to use a local one
 cmake --build build-patterns
 ctest --test-dir build-patterns --output-on-failure
 ```
 
-`WIISTERO_DIR` defaults to `netlib/wiistero` (the checkout `tools/build_netlib.*` makes, which is configured for the 3DS, so point it at a
-plain checkout for a desktop build). The tests (`test_patterns.cpp`) are the three that lived in the Wiistero repo:
+Without `WIISTERO_DIR` the Wiistero release `v0.27.0a4` is fetched and built for the desktop (the 3DS pack in `netlib/` is a different build and is not used here).
+The tests (`test_patterns.cpp`) are the three that lived in the Wiistero repo:
 `host_election_is_deterministic`, `relay_fallback_forwards_through_direct_peers` and `heartbeat_detects_stale_peers`.
 `example_main.cpp` is the old `game_multiplayer` example (`patterns_example --app my-game --room gd-AB12 [--strategy nostr|mqtt]`).
 

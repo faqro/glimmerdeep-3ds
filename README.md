@@ -9,20 +9,24 @@ Port of [the original game built in Phaser](https://github.com/faqro/glimmerdeep
 - [devkitPro](https://devkitpro.org/wiki/Getting_Started) with the `3ds-dev` group: devkitARM, libctru, citro2d, citro3d, `grit`, `smdhtool`, `3dsxtool` and `make`.
   - Windows: install with the devkitPro installer, then build from the devkitPro MSYS2 shell (`DEVKITPRO` and `DEVKITARM` are set there).
   - Linux / macOS: `dkp-pacman -S 3ds-dev`, then `export DEVKITPRO=/opt/devkitpro DEVKITARM=/opt/devkitpro/devkitARM`.
-- For the co-op networking library (built once): CMake 3.21+, Ninja and git, plus network access to download Wiistero and its dependencies.
+- To download the pre-built co-op networking library (once): network access, plus PowerShell (Windows) or curl and 	ar with xz support (Linux / macOS). Nothing needs CMake or a Wiistero build.
 - An emulator or a 3DS with custom firmware to run the `.3dsx`: [Azahar](https://azahar-emu.org/) works well.
 
 ## Build
 
-Co-op uses [Wiistero](https://github.com/faqro/wiistero) (release `v0.27.0a3`), a Trystero-compatible WebRTC client. Build it once; this downloads it into `netlib/` and
-collects the static libraries and the generated `wiistero.mk` (link order and `--wrap` options, included by the Makefile) in `netlib/` (the first run takes a few minutes; an existing checkout of another release is replaced). See [WIISTERO_ISSUES.md](WIISTERO_ISSUES.md) for what was found in the library:
+Co-op uses [Wiistero](https://github.com/faqro/wiistero) (release 0.27.0a4), a Trystero-compatible WebRTC client. The game links the **pre-built** 3ds-armv6k pack that
+[faqro/wiistero-homebrew](https://github.com/faqro/wiistero-homebrew/releases/tag/v0.27.0a4) publishes for each release; it is not compiled here. Download it once; this unpacks the
+headers, the static libraries and the wiistero.mk (link order and --wrap options, included by the Makefile) into 
+etlib/ and checks the archive against the SHA-256 pinned in the script.
+See [WIISTERO_ISSUES.md](WIISTERO_ISSUES.md) for what was found in the library:
 
 ```powershell
-powershell -File tools/build_netlib.ps1       # add -Clean to rebuild from scratch
+powershell -File tools/fetch_wiistero.ps1       # add -Force to download again
 ```
 
-On Linux / macOS use the equivalent shell script: `tools/build_netlib.sh` (`--clean` to rebuild from scratch).
-
+On Linux / macOS use the equivalent shell script: ash tools/fetch_wiistero.sh (--force to download again). To move to another Wiistero release, change 	ag and
+sha256 (the rchive.sha256 field of the release's wiistero-<version>-3ds-armv6k.pack.json) at the top of both scripts and run them again; they replace the contents of 
+etlib/.
 Then, from the project folder:
 
 ```sh
@@ -30,7 +34,7 @@ make -j8          # produces glimmerdeep.3dsx (+ glimmerdeep.smdh)
 make clean        # remove build output
 ```
 
-`make` stops with an explanation if `netlib/wiistero.mk` is missing. The generated sprites (`gfx/`), game data (`source/data/`), and audio (`romfs/`) are checked in, so you do not need Node.js or the Phaser project just to build the game. The sound effects, music and the CA bundle (`romfs/cacert.pem`, used to verify the signaling relays' TLS certificates) are packed into the `.3dsx` as RomFS.
+`make` stops with an explanation if `netlib/wiistero.mk` is missing (download Wiistero first). The generated sprites (`gfx/`), game data (`source/data/`), and audio (`romfs/`) are checked in, so you do not need Node.js or the Phaser project just to build the game. The sound effects, music and the CA bundle (`romfs/cacert.pem`, used to verify the signaling relays' TLS certificates) are packed into the `.3dsx` as RomFS.
 
 ## Run
 
@@ -156,8 +160,8 @@ source/         C++ game code
   scenes/       menu, journal, leaderboard, settings, game over, credits, gameplay
 gfx/            sprite atlases and splash (generated PNG + .grit files)
 romfs/          sound effects (sfx/) and streamed music (bgm/), generated WAVs
-netlib/         Wiistero checkout + build output (git-ignored, created by tools/build_netlib.ps1)
-tools/          asset / data / audio generators, the parity checker, build_netlib.ps1 / build_netlib.sh, the co-op test peer (netpeer/) and wiistero-patterns/ (reusable
+netlib/         the pre-built Wiistero pack (git-ignored, downloaded by tools/fetch_wiistero.ps1)
+tools/          asset / data / audio generators, the parity checker, fetch_wiistero.ps1 / fetch_wiistero.sh, the co-op test peer (netpeer/) and wiistero-patterns/ (reusable
                 host election / heartbeat / relay fallback code moved out of the Wiistero library; not used by the 3DS build, see its README)
 WIISTERO_ISSUES.md  findings about the Wiistero library from this integration
 ```
@@ -188,4 +192,4 @@ This runs the Phaser generator and the game's generator for each day and floor a
 
 ## Releases
 
-`.github/workflows/release.yml` builds `glimmerdeep.3dsx` in the `devkitpro/devkitarm` container (Wiistero via `tools/build_netlib.sh`, cached between runs). It runs when a GitHub release is published, attaching the `.3dsx` to the release, or manually (`workflow_dispatch`) with the app uploaded as a workflow artifact.
+`.github/workflows/release.yml` builds `glimmerdeep.3dsx` in the `devkitpro/devkitarm` container (Wiistero is the pre-built pack, downloaded by `tools/fetch_wiistero.sh`). It runs when a GitHub release is published, attaching the `.3dsx` to the release, or manually (`workflow_dispatch`) with the app uploaded as a workflow artifact.
