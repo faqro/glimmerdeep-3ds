@@ -14,7 +14,7 @@ if(WIISTERO_DIR)
     add_subdirectory(${WIISTERO_DIR} wiistero-build)
 else()
     include(FetchContent)
-    FetchContent_Declare(wiistero GIT_REPOSITORY https://github.com/faqro/wiistero.git GIT_TAG v0.27.0a4 GIT_SHALLOW TRUE)
+    FetchContent_Declare(wiistero GIT_REPOSITORY https://github.com/faqro/wiistero.git GIT_TAG v0.27.0a5 GIT_SHALLOW TRUE)
     FetchContent_MakeAvailable(wiistero)
 endif()
 

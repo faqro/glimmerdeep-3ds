@@ -14,8 +14,8 @@ Port of [the original game built in Phaser](https://github.com/faqro/glimmerdeep
 
 ## Build
 
-Co-op uses [Wiistero](https://github.com/faqro/wiistero) (release 0.27.0a4), a Trystero-compatible WebRTC client. The game links the **pre-built** 3ds-armv6k pack that
-[faqro/wiistero-homebrew](https://github.com/faqro/wiistero-homebrew/releases/tag/v0.27.0a4) publishes for each release; it is not compiled here. Download it once; this unpacks the
+Co-op uses [Wiistero](https://github.com/faqro/wiistero) (release 0.27.0a5), a Trystero-compatible WebRTC client. The game links the **pre-built** 3ds-armv6k pack that
+[faqro/wiistero-homebrew](https://github.com/faqro/wiistero-homebrew/releases/tag/v0.27.0a5) publishes for each release; it is not compiled here. Download it once; this unpacks the
 headers, the static libraries and the wiistero.mk (link order and --wrap options, included by the Makefile) into 
 etlib/ and checks the archive against the SHA-256 pinned in the script.
 See [WIISTERO_ISSUES.md](WIISTERO_ISSUES.md) for what was found in the library:
