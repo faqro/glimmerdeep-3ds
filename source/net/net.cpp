@@ -1,4 +1,5 @@
 #include "net.hpp"
+#include "../core/username.hpp"
 #include <3ds.h>
 #include <algorithm>
 #include <cstdarg>
@@ -127,7 +128,7 @@ void Session::loadSettings() {
         size_t eq = line.find('=');
         if (eq == std::string::npos) continue;
         const std::string k = line.substr(0, eq), v = line.substr(eq + 1);
-        if (k == "name") settings_.name = v.substr(0, 12);
+        if (k == "name") settings_.name = sanitizeUsername(v.substr(0, 12));
         else if (k == "palette") settings_.paletteId = v;
         else if (k == "backend") settings_.backend = v == "mqtt" ? Backend::mqtt : Backend::nostr;
         else if (k == "nostr_relays") settings_.nostrRelays = v;
@@ -137,7 +138,6 @@ void Session::loadSettings() {
         else if (k == "autohost") settings_.autoHost = v == "1";
         else if (k == "autojoin") settings_.autoJoin = v;
     }
-    if (settings_.name.empty()) settings_.name = "3DS";
     bool okPal = false;
     for (const char* p : PALETTES) okPal = okPal || settings_.paletteId == p;
     if (!okPal) settings_.paletteId = "lavender";
@@ -284,7 +284,7 @@ void Session::disconnect() {
 
 void Session::hostGame() {
     disconnect();
-    localName = settings_.name;
+    localName = sanitizeUsername(settings_.name);
     localPaletteId = settings_.paletteId;
     backend = settings_.backend;
     mode = Mode::host;
@@ -294,7 +294,7 @@ void Session::hostGame() {
 
 void Session::joinGame(const std::string& code) {
     disconnect();
-    localName = settings_.name;
+    localName = sanitizeUsername(settings_.name);
     localPaletteId = settings_.paletteId;
     backend = settings_.backend;
     mode = Mode::client;

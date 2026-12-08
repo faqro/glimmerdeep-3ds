@@ -173,7 +173,7 @@ const snapshot = t => ({
   id: selfId, name, paletteId: palette, petId: null, gx: mirrorRoom().gx, gy: mirrorRoom().gy,
   x: 88 + Math.cos(t) * 30, y: 88 + Math.sin(t) * 30, vx: -Math.sin(t) * 30, vy: Math.cos(t) * 30, aimAngle: t % 6.28,
   hp: 16, maxHp: 16, shield: 0, stamina: 4, maxStamina: 4, shards: 3, downed: mockDowned, downedTimerMs: mockDowned ? 15000 : 0, dodging: false, activeSlot: 0,
-  inventory: [{ instanceId: 'itm_1_1', id: 'moonblade', name: 'Moonblade', category: 'weapon', rarity: 'common', description: 'Fast slash', uses: 12, maxUses: 12, iconKey: 'item_moonblade' }, null, null],
+  inventory: [{ instanceId: 'itm_1_1', id: 'moonblade', name: 'Moonblade', category: 'weapon', rarity: 'common', description: 'Fast slash', uses: 30, maxUses: 30, iconKey: 'item_moonblade' }, null, null],
   statusEffects: [], inExitReady: false, animState: 'walk', flipX: false,
 })
 let tick = 0

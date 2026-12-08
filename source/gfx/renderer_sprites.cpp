@@ -23,7 +23,8 @@ uint32_t color32(uint32_t rgb24, int alpha) {
 }
 inline int proc32X(int slot) { return (slot % 8) * 32; }
 inline int proc32Y(int slot) { return 448 + (slot / 8) * 32; }
-enum Proc32 { P32_SLASH_LARGE = 0, P32_METEOR, P32_TRAIL, P32_RING, P32_BLAZE, P32_ICE_FILL, P32_ICE_BORDER, P32_ICE_CRACK, P32_WARD_RIM, P32_WARD_FILL, P32_GLOW };
+enum Proc32 { P32_SLASH_LARGE = 0, P32_METEOR, P32_TRAIL, P32_RING, P32_BLAZE, P32_ICE_FILL, P32_ICE_BORDER, P32_ICE_CRACK, P32_WARD_RIM, P32_WARD_FILL, P32_GLOW, P32_SUMMON_FILL, P32_SUMMON_RIM };
+constexpr float SUMMON_TEX_DIAM = 30.4f; // outer diameter of the summoning-circle disc / rim inside its 32x32 slot
 } // namespace
 
 Renderer::Cell Renderer::cell16(int c) const { return { (uint16_t)((c % 16) * 16), (uint16_t)((c / 16) * 16), 16, 16 }; }
@@ -62,7 +63,7 @@ Renderer::Quad* Renderer::push(bool sub, const Cell& c, float cx, float cy, floa
     q->h = h;
     q->rot = rot;
     q->color = color32(tintRgb, alpha);
-    makeSubTex(q->sub, 512, sheet_ ? 256 : 512, c.x, c.y, c.w, c.h);
+    makeSubTex(q->sub, 512, 512, c.x, c.y, c.w, c.h);
     if (flip) std::swap(q->sub.left, q->sub.right);
     q->depth = depth;
     q->prio = (uint8_t)prio;
@@ -94,7 +95,7 @@ bool Renderer::isWallAt(int tx, int ty) const {
     if (tx < 0 || ty < 0 || tx >= ROOM_MAX || ty >= ROOM_MAX) return false;
     uint8_t t = roomTiles_[ty * ROOM_MAX + tx];
     return t == RT_WALL_DARK || t == RT_WALL_TOP || t == RT_PILLAR || t == RT_SECRET_CRACK || t == RT_PILLAR_TALL ||
-           t == RT_SECRET_CRACK_TALL || t == RT_OBSTACLE || t == RT_OBSTACLE_TALL || t == RT_BOSS_GATE || t == RT_BOSS_GATE_TALL;
+           t == RT_SECRET_CRACK_TALL || t == RT_OBSTACLE || t == RT_OBSTACLE_TALL || t == RT_BOSS_GATE || t == RT_BOSS_GATE_TALL || t == RT_REINFORCED;
 }
 
 // Phaser draws wall rows at depth 6 + (ty*16+12)/1000 and the player at 6 + (y+6)/1000: an actor whose y is above
@@ -162,7 +163,7 @@ void Renderer::emitCell(int x, int y, const Cell& c, const SpriteFx& fx, uint32_
         cx += ox * co - oy * si;
         cy += ox * si + oy * co;
     }
-    push(false, c, cx, cy, w, h, ang, tint, fx.blend ? 128 : 255, white, flip, fx.depth >= 0 ? fx.depth : 4000, prio);
+    push(false, c, cx, cy, w, h, ang, tint, fx.blend ? 128 : fx.alpha, white, flip, fx.depth >= 0 ? fx.depth : 4000, prio);
 }
 
 void Renderer::emitProc(int x, int y, const Cell& c, float scale, float rot, uint32_t tint, int alpha, int depth, int prio, bool flip) {
@@ -206,7 +207,7 @@ void Renderer::drawTopPlayer(int x, int y, int frame, bool flipX, bool hitFlash,
 
 void Renderer::drawTopPet(int x, int y, int pet, int frame, bool flipX, float scale, bool ghost, int depth, int prio) {
     if (!skinsLoaded_ || pet < 0 || pet >= SkinArt::PET_COUNT) return;
-    const Cell c = { (uint16_t)((pet % 10) * 48 + (frame % 3) * 16), (uint16_t)(168 + (pet / 10) * 16), 16, 16 };
+    const Cell c = { (uint16_t)((pet % 10) * 48 + (frame % 3) * 16), (uint16_t)(240 + (pet / 10) * 16), 16, 16 };
     sheet_ = 1;
     emitProc(x, y, c, scale, 0.0f, 0, ghost ? 219 : 255, depth, prio, flipX);
     sheet_ = 0;
@@ -216,10 +217,11 @@ void Renderer::drawTopEnemy(int x, int y, int spriteIdx, int frame, bool flipX, 
     drawTopEnemyFx(x, y, spriteIdx, frame, flipX, tintRgb_, 256, hitFlash);
 }
 
-void Renderer::drawTopEnemyFx(int x, int y, int spriteIdx, int frame, bool flipX, uint32_t tintRgb24, int scale256, bool hitFlashFill) {
+void Renderer::drawTopEnemyFx(int x, int y, int spriteIdx, int frame, bool flipX, uint32_t tintRgb24, int scale256, bool hitFlashFill, int alpha) {
     SpriteFx fx;
     fx.flipX = flipX;
     fx.scaleX = fx.scaleY = scale256;
+    fx.alpha = alpha;
     fx.depth = 9000;
     emitCell(x, y, cell16(spriteIdx + (frame & 1)), fx, hitFlashFill ? 0xFFFFFF : tintRgb24, hitFlashFill, 1);
 }
@@ -228,13 +230,24 @@ void Renderer::drawTopBoss(int x, int y, int spriteIdx, int frame, bool flipX) {
     drawTopBossFx(x, y, spriteIdx, frame, flipX, false);
 }
 
-void Renderer::drawTopBossFx(int x, int y, int spriteIdx, int frame, bool flipX, bool hitFlashFill, uint32_t tintRgb24, int scale256) {
+void Renderer::drawTopBossFx(int x, int y, int spriteIdx, int frame, bool flipX, bool hitFlashFill, uint32_t tintRgb24, int scale256, int alpha,
+                             int cropTop256, bool sinkCrop, int scaleY256) {
     const int cell = spriteIdx + (frame & 1);
-    const Cell c = { (uint16_t)(256 + (cell % 4) * 32), (uint16_t)(128 + (cell / 4) * 32), 32, 32 };
+    Cell c = { (uint16_t)(256 + (cell % 4) * 32), (uint16_t)(128 + (cell / 4) * 32), 32, 32 };
     SpriteFx fx;
     fx.flipX = flipX;
-    fx.scaleX = fx.scaleY = scale256;
+    fx.scaleX = scale256;
+    fx.scaleY = scaleY256 ? scaleY256 : scale256;
+    fx.alpha = alpha;
     fx.depth = 9000;
+    if (cropTop256 < 256) {
+        const int rows = std::min(32, (std::max(0, cropTop256) * 32 + 255) / 256);
+        if (rows <= 0) return;
+        const float sy = fx.scaleY / 256.0f;
+        c.h = (uint8_t)rows;
+        // the visible rows keep the sprite's top edge; with sinkCrop the sprite is dropped by the hidden rows so the bottom edge stays put
+        y += (int)std::lround((sinkCrop ? 1.0f : -1.0f) * sy * (16.0f - rows * 0.5f));
+    }
     emitCell(x, y, c, fx, hitFlashFill ? 0xFFFFFF : tintRgb24, hitFlashFill, 1);
 }
 
@@ -271,9 +284,10 @@ void Renderer::drawTopGlow(int x, int y, int scale256, uint32_t tintRgb24, int a
     q->add = 1;
 }
 
-void Renderer::drawTopSolid(int x, int y, float w, float h, uint32_t rgb24, int alpha, int depth, int16_t angle, bool additive) {
+void Renderer::drawTopSolid(float x, float y, float w, float h, uint32_t rgb24, int alpha, int depth, int16_t angle, bool additive, int prio) {
     if (alpha <= 0) return;
-    Quad* q = push(false, cell16(SOLID_CELL), (float)x, (float)y, w, h, angle * BRAD_TO_RAD, rgb24, std::min(alpha, 255), false, false, depth, depth < 6000 ? 2 : 1);
+    Quad* q = push(false, cell16(SOLID_CELL), x, y, w, h, angle * BRAD_TO_RAD, rgb24, std::min(alpha, 255), false, false, depth,
+                   prio >= 0 ? prio : (depth < 6000 ? 2 : 1));
     if (q) q->add = additive ? 1 : 0;
 }
 
@@ -415,6 +429,39 @@ void Renderer::drawTopIceCube(int x, int y, bool boss, bool cracked) {
 void Renderer::drawTopWardRing(int x, int y) {
     emitProc(x, y, cell32(P32_WARD_FILL), 1.0f, 0.0f, 0, 128, 5000, 2); // fill under the player, rim over it
     emitProc(x, y, cell32(P32_WARD_RIM), 1.0f, 0.0f, 0, 255, 11000, 1);
+}
+
+void Renderer::drawTopSummonCircle(int x, int y, float radius, int fade256) {
+    if (radius < 0.5f || fade256 <= 0) return;
+    const float w = radius * 2.0f * 32.0f / SUMMON_TEX_DIAM, h = w * 0.5f; // flat 2:1 floor ellipse (depth < 6000: under the actors)
+    const int f = std::min(fade256, 256);
+    push(false, cell32(P32_SUMMON_FILL), (float)x, (float)y, w, h, 0.0f, 0x05030c, (217 * f) >> 8, false, false, 5500, 2);
+    push(false, cell32(P32_SUMMON_RIM), (float)x, (float)y, w, h, 0.0f, 0x8b5cf6, (255 * f) >> 8, false, false, 5501, 2);
+    push(false, cell32(P32_SUMMON_RIM), (float)x, (float)y, w * 0.6f, h * 0.6f, 0.0f, 0x6c5bb3, (230 * f) >> 8, false, false, 5502, 2);
+}
+
+void Renderer::drawTopFloorEllipse(float x, float y, float w, float h, uint32_t rgb24, int alpha, int depth) {
+    if (alpha <= 0 || w < 1.0f || h < 0.5f) return;
+    const float k = 32.0f / SUMMON_TEX_DIAM;
+    push(false, cell32(P32_SUMMON_FILL), x, y, w * k, h * k, 0.0f, rgb24, std::min(alpha, 255), false, false, depth, 2);
+}
+
+// Elliptical outline built from short flat segments so the line width stays exact at any size
+void Renderer::drawTopFloorRing(float x, float y, float w, float h, float thick, uint32_t rgb24, int alpha, int depth) {
+    if (alpha <= 0 || w < 2.0f) return;
+    const float rx = w * 0.5f, ry = h * 0.5f;
+    const int n = std::max(10, std::min(28, (int)(w * 0.4f)));
+    for (int i = 0; i < n; i++) {
+        const float a0 = 6.28318530718f * i / n, a1 = 6.28318530718f * (i + 1) / n;
+        drawTopFloorLine(x + std::cos(a0) * rx, y + std::sin(a0) * ry, x + std::cos(a1) * rx, y + std::sin(a1) * ry, thick, rgb24, alpha, depth);
+    }
+}
+
+void Renderer::drawTopFloorLine(float x0, float y0, float x1, float y1, float thick, uint32_t rgb24, int alpha, int depth) {
+    if (alpha <= 0) return;
+    const float dx = x1 - x0, dy = y1 - y0;
+    const float len = std::sqrt(dx * dx + dy * dy) + thick * 0.5f; // overlap the joints
+    push(false, cell16(SOLID_CELL), (x0 + x1) * 0.5f, (y0 + y1) * 0.5f, len, thick, std::atan2(dy, dx), rgb24, std::min(alpha, 255), false, false, depth, 2);
 }
 
 void Renderer::drawTopSlashCircle(int x, int y, int scale256, uint8_t pal, bool large32, uint32_t tint24) {

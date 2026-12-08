@@ -296,7 +296,7 @@ static bool bossTryReflect(RoomData& r, Projectile& pr) {
     int px = toInt(pr.xFx), py = toInt(pr.yFx);
     for (int i = 0; i < r.enemyCount; i++) {
         EnemySpawn& e = r.enemies[i];
-        if (!e.alive || !e.isBoss || !bossStrEq(e.defId, "crystal_guardian")) continue;
+        if (!e.alive || !e.isBoss || e.spawnInMs > 0 || !bossStrEq(e.defId, "crystal_guardian")) continue;
         int count = bossIsPhase2(e) ? 3 : 2;
         for (int k = 0; k < count; k++) {
             int ox, oy;
@@ -973,7 +973,7 @@ static void bossOnNewFloor() {
     bossLaughStop();
 }
 
-static void bossOnEnterRoom(RoomData& r) {
+static void bossOnEnterRoom(RoomData& r, bool firstVisit) {
     s_bs = BossRt{};
     s_eRng ^= (uint32_t)(s_frame * 2654435761u) | 1u;
     if (r.type != RoomType::boss) return;
@@ -992,6 +992,7 @@ static void bossOnEnterRoom(RoomData& r) {
         return;
     }
     r.doorsLocked = true;
+    bool spawnedIn = false;
     for (int i = 0; i < r.enemyCount; i++) {
         EnemySpawn& e = r.enemies[i];
         if (!e.isBoss) continue;
@@ -1010,10 +1011,15 @@ static void bossOnEnterRoom(RoomData& r) {
         enemyInitRuntime(e, i);
         s_bs.aiTimer = eRandRange(300, 900);
         g_save.discoverBoss(bd->id);
+        if (firstVisit) {
+            e.spawnInMs = BOSS_SPAWN_IN_MS; // floor 7 returned above: Nyarlathotep never gets this
+            spawnedIn = true;
+        }
         char msg[96];
         std::snprintf(msg, sizeof(msg), "%s: %s", bd->name, bd->subtitle);
         showToast(msg, Gfx::COL_PINK);
     }
+    if (spawnedIn) g_audio.playSfx(SfxId::enemy_spawn);
     g_audio.setMusicTrack(MusicTrack::boss);
 }
 
@@ -1147,6 +1153,7 @@ static void bossOnDeath(RoomData& r, EnemySpawn& e) {
     r.bossDefeated = true;
     r.cleared = true;
     r.doorsLocked = false;
+    if (syncAnvilDoors()) showToast("Stone grinds somewhere on the floor...", Gfx::COL_GRAY);
     buildRoomTilemap();
     g_audio.playSfx(SfxId::boss_dead);
     bossLaughStop();
@@ -1241,11 +1248,251 @@ static void bossDrawNyarBody(const EnemySpawn& e, int ex, int ey) {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// First-visit entrances of the floor 1-6 bosses (Phaser drawBossSpawnFx / updateBossSpawnSprite): pure functions of t = 0..1 over
+// BOSS_SPAWN_IN_MS. Floor effects are flat quads under the sprite, the body goes through drawTopBossFx's scale / alpha / top-crop.
+// ---------------------------------------------------------------------------------------------
+
+static constexpr int B_SPAWN_FEET_DY = 9; // same floor offset as the dark summoning circle of a boss
+static constexpr float B_PI = 3.14159265f;
+
+static float bsClamp01(float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
+static int bsAlpha(float a) { return (int)(bsClamp01(a) * 255.0f + 0.5f); }
+
+static void bsFill(float x, float y, float w, float h, uint32_t col, float a) {
+    if (Gfx::g_renderer.oamFree() < B_OAM_RESERVE) return;
+    Gfx::g_renderer.drawTopFloorEllipse(x, y, w, h, col, bsAlpha(a), 5400);
+}
+static void bsRing(float x, float y, float w, float h, float thick, uint32_t col, float a) {
+    if (Gfx::g_renderer.oamFree() < B_OAM_RESERVE + 28) return;
+    Gfx::g_renderer.drawTopFloorRing(x, y, w, h, thick, col, bsAlpha(a), 5420);
+}
+static void bsLine(float x0, float y0, float x1, float y1, float thick, uint32_t col, float a) {
+    if (Gfx::g_renderer.oamFree() < B_OAM_RESERVE) return;
+    Gfx::g_renderer.drawTopFloorLine(x0, y0, x1, y1, thick, col, bsAlpha(a), 5430);
+}
+// Axis-aligned rectangle by its top-left corner (like Phaser fillRect); rot spins it around its centre
+static void bsRect(float x, float y, float w, float h, uint32_t col, float a, float rotRad = 0.0f) {
+    if (Gfx::g_renderer.oamFree() < B_OAM_RESERVE || w <= 0.0f || h <= 0.0f) return;
+    const int16_t brad = (int16_t)(int)(std::fmod(rotRad, 2.0f * B_PI) * (32768.0f / (2.0f * B_PI)));
+    Gfx::g_renderer.drawTopSolid((int)std::lround(x + w * 0.5f), (int)std::lround(y + h * 0.5f), w, h, col, bsAlpha(a), 5440, brad);
+}
+
+static void bossDrawSpawnFx(int bi, int ex, int ey, float t) {
+    const float cx = (float)ex, cy = (float)(ey + B_SPAWN_FEET_DY);
+    const float fade = t > 0.85f ? std::max(0.0f, (1.0f - t) / 0.15f) : 1.0f;
+    const float inv = 1.0f - bsClamp01(t);
+    const float eased = 1.0f - inv * inv * inv;
+
+    switch (bi) {
+        case 0: { // hollow_stag: moonlight column, roots erupting from the soil, rising leaves
+            const float colH = 90.0f * bsClamp01(t / 0.3f);
+            bsRect(cx - 14, cy - colH, 28, colH, 0xcfe8ff, 0.22f * fade);
+            bsRect(cx - 5, cy - colH, 10, colH, 0xffffff, 0.3f * fade);
+            const float soil = bsClamp01(t / 0.25f);
+            bsFill(cx, cy, 44 * soil, 16 * soil, 0x0b1a2e, 0.55f * fade);
+            const float grow = bsClamp01(t / 0.6f);
+            for (int i = 0; i < 8; i++) {
+                const float a = i * B_PI / 4 + 0.35f;
+                const float len = 30.0f * grow * (0.7f + 0.3f * (float)((i * 5) % 3) / 2.0f);
+                float px = cx, py = cy;
+                for (int seg = 1; seg <= 4; seg++) {
+                    const float f = seg / 4.0f;
+                    const float wig = std::sin(t * 9 + i * 1.7f + seg) * 3 * f;
+                    const float nx = cx + std::cos(a) * len * f - std::sin(a) * wig;
+                    const float ny = cy + std::sin(a) * len * f * 0.6f + std::cos(a) * wig * 0.6f;
+                    bsLine(px, py, nx, ny, f < 0.6f ? 3.0f : 2.0f, seg % 2 == 0 ? 0x6b4a2b : 0x3b2a1a, 0.95f * fade);
+                    px = nx;
+                    py = ny;
+                }
+            }
+            for (int i = 0; i < 12; i++) {
+                const float a = i * 2.1f + t * 3;
+                const float r = 8.0f + (float)((i * 7) % 5) * 5;
+                const float lx = cx + std::cos(a) * r;
+                const float ly = cy - 6 - std::fmod(t * 55 * (0.5f + (i % 4) / 6.0f) + i * 9, 60.0f);
+                bsRect(std::round(lx), std::round(ly), 2, 2, i % 2 == 0 ? 0x86efac : 0x4ade80, 0.85f * fade);
+            }
+            break;
+        }
+        case 1: { // crystal_guardian: shards erupt around the spot and fold inward, prism ring
+            static constexpr uint32_t cols[4] = { 0xf9a8d4, 0x67e8f9, 0xc4b5fd, 0xfde68a };
+            const float open = bsClamp01(t / 0.2f);
+            bsFill(cx, cy, 46 * open, 18 * open, 0x1e1b4b, 0.5f * fade);
+            for (int i = 0; i < 8; i++) {
+                const float a = i * B_PI / 4 + t * 1.2f;
+                const float r = 6.0f + 34.0f * (1.0f - eased);
+                const float sx = cx + std::cos(a) * r, sy = cy - 4 + std::sin(a) * r * 0.6f;
+                const float size = 8.0f * (1.0f - 0.55f * t) * bsClamp01(t / 0.15f);
+                const float spin = t * 3.0f + i * 0.8f + B_PI / 4;
+                bsRect(sx - size * 0.5f, sy - size * 0.5f, size, size, cols[i % 4], 0.9f * fade, spin);
+                bsRect(sx - size * 0.25f, sy - size * 0.25f, size * 0.5f, size * 0.5f, 0xffffff, 0.6f * fade, spin);
+            }
+            const float rr = 12.0f + 70.0f * t;
+            bsRing(cx, cy - 4, rr, rr * 0.6f, 2.0f, cols[(int)(t * 12) % 4], 0.6f * fade);
+            break;
+        }
+        case 2: { // mothercap: spore puffs bloom outward, small caps pop up in a ring, spores drift up
+            const float open = bsClamp01(t / 0.3f);
+            bsFill(cx, cy, 52 * open, 20 * open, 0x3b0a45, 0.45f * fade);
+            const float ring = 8.0f + 30.0f * eased;
+            for (int i = 0; i < 10; i++) {
+                const float a = i * B_PI * 2 / 10 + t * 0.8f;
+                const float d = 2 * (3.0f + 2.0f * std::sin(t * 14 + i));
+                bsFill(cx + std::cos(a) * ring, cy - 6 + std::sin(a) * ring * 0.5f, d, d, 0xe9d5ff, 0.45f * fade);
+            }
+            for (int i = 0; i < 8; i++) {
+                const float a = i * B_PI * 2 / 8 + 0.4f;
+                const float pop = bsClamp01((t - 0.12f - i * 0.04f) / 0.25f);
+                if (pop <= 0.0f) continue;
+                const float px = cx + std::cos(a) * 30, py = cy + std::sin(a) * 15;
+                bsRect(std::round(px - 1), py - 5 * pop, 2, 5 * pop, 0xfde68a, fade);
+                bsFill(px, py - 5 * pop, 9 * pop, 5 * pop, i % 2 == 0 ? 0xf472b6 : 0xc084fc, fade);
+            }
+            for (int i = 0; i < 14; i++) {
+                const float a = i * 1.9f;
+                const float sx = cx + std::cos(a) * (6.0f + (float)((i * 11) % 28));
+                const float sy = cy - std::fmod(t * 60 * (0.4f + (i % 5) / 7.0f) + i * 7, 56.0f);
+                bsRect(std::round(sx), std::round(sy), 1, 1, 0xf5d0fe, 0.7f * fade);
+            }
+            break;
+        }
+        case 3: { // sludge_empress: an acid pool opens, bubbles pop, drips fall; the body rises out of it
+            const float open = bsClamp01(t / 0.3f);
+            bsFill(cx, cy + 2, 56 * open, 22 * open, 0x14532d, 0.9f * fade);
+            bsFill(cx, cy + 2, 44 * open, 16 * open, 0x22c55e, 0.55f * fade);
+            bsRing(cx, cy + 2, 56 * open, 22 * open, 1.0f, 0x86efac, 0.9f * fade);
+            for (int i = 0; i < 8; i++) {
+                const float phase = std::fmod(t * 3.2f + i * 0.37f, 1.0f);
+                const float a = i * 2.4f;
+                const float bx = cx + std::cos(a) * (6.0f + (i % 4) * 6);
+                const float by = cy + 2 + std::sin(a) * (2.0f + (i % 3) * 2);
+                const float d = 2 * (1.0f + 3.5f * phase);
+                bsRing(bx, by - phase * 4, d, d, 1.0f, 0xbbf7d0, (1.0f - phase) * fade);
+            }
+            const float drip = bsClamp01((t - 0.3f) / 0.5f);
+            for (int i = 0; i < 6; i++) {
+                const float dl = (4.0f + (i % 3) * 4) * drip * (1.0f - bsClamp01((t - 0.8f) / 0.2f));
+                if (dl < 0.5f) continue;
+                bsRect(cx - 15 + i * 6, std::round(cy - 12 - dl), 2, std::round(dl) + 1, 0x4ade80, 0.9f * fade);
+            }
+            break;
+        }
+        case 4: { // clockwork_witch: a brass clock face and gear ring spin up on the floor, then a time-stop pulse
+            const float open = bsClamp01(t / 0.25f);
+            const float rx = 24.0f * open, ry = 24.0f * 0.6f * open;
+            bsFill(cx, cy, rx * 2, ry * 2, 0x451a03, 0.6f * fade);
+            bsRing(cx, cy, rx * 2, ry * 2, 2.0f, 0xfbbf24, 0.95f * fade);
+            for (int i = 0; i < 12; i++) {
+                const float a = i * B_PI / 6;
+                bsLine(cx + std::cos(a) * rx * 0.82f, cy + std::sin(a) * ry * 0.82f, cx + std::cos(a) * rx * 0.97f, cy + std::sin(a) * ry * 0.97f,
+                       1.0f, 0xfde68a, 0.9f * fade);
+            }
+            const float minuteA = -B_PI / 2 + t * B_PI * 2 * 3;
+            const float hourA = -B_PI / 2 + t * B_PI * 2 * 0.5f;
+            bsLine(cx, cy, cx + std::cos(minuteA) * rx * 0.75f, cy + std::sin(minuteA) * ry * 0.75f, 2.0f, 0xfef3c7, fade);
+            bsLine(cx, cy, cx + std::cos(hourA) * rx * 0.45f, cy + std::sin(hourA) * ry * 0.45f, 2.0f, 0xf59e0b, fade);
+            for (int i = 0; i < 10; i++) {
+                const float a = i * B_PI / 5 + t * 2.5f * (i % 2 == 0 ? 1 : -1);
+                bsRect(std::round(cx + std::cos(a) * rx * 1.18f) - 1, std::round(cy + std::sin(a) * ry * 1.18f) - 1, 3, 3, 0xb45309, 0.9f * fade);
+            }
+            if (t > 0.78f) {
+                const float p = (t - 0.78f) / 0.22f;
+                bsRing(cx, cy, (24 + 60 * p) * 2, (24 + 60 * p) * 1.2f, 2.0f, 0xfbbf24, (1.0f - p) * 0.9f);
+            }
+            break;
+        }
+        case 5: { // withered_everheart: thorned vines creep out and wither back while heartbeat rings thump across the floor
+            const float creep = bsClamp01(t / 0.55f);
+            const float open = bsClamp01(t / 0.2f);
+            bsFill(cx, cy, 50 * open, 18 * open, 0x1a0510, 0.6f * fade);
+            for (int i = 0; i < 10; i++) {
+                const float a = i * B_PI * 2 / 10 + 0.2f;
+                const float len = 34.0f * creep * (1.0f - 0.4f * bsClamp01((t - 0.7f) / 0.3f)) * (0.7f + 0.3f * (float)((i * 3) % 4) / 3.0f);
+                bsLine(cx, cy, cx + std::cos(a) * len, cy + std::sin(a) * len * 0.6f, 2.0f, i % 2 == 0 ? 0x3b0a24 : 0x581c3a, 0.95f * fade);
+                for (int k = 1; k <= 3; k++) {
+                    const float f = k / 4.0f;
+                    const float tx = cx + std::cos(a) * len * f, ty = cy + std::sin(a) * len * f * 0.6f;
+                    bsLine(tx, ty, tx + std::cos(a + 1.2f) * 3, ty + std::sin(a + 1.2f) * 2, 1.0f, 0x7f1d4e, 0.9f * fade);
+                }
+            }
+            static constexpr float beatAt[3] = { 0.3f, 0.55f, 0.8f };
+            static constexpr uint32_t beatCol[3] = { 0xff47b6, 0xf43f5e, 0xfda4af };
+            for (int b = 0; b < 3; b++) {
+                const float p = (t - beatAt[b]) / 0.2f;
+                if (p < 0.0f || p > 1.0f) continue;
+                bsRing(cx, cy - 2, (8 + 34 * p) * 2, (8 + 34 * p) * 1.1f, 2.0f, beatCol[b], (1.0f - p) * 0.9f * fade);
+            }
+            break;
+        }
+        default: break;
+    }
+}
+
+// How each boss's body materialises: alpha 0..255 (0 = hidden), x / y scale, visible top fraction (crop) and whether it sinks with the crop.
+struct BossSpawnBody { int alpha = 255, sx256 = 256, sy256 = 256, crop256 = 256; bool sink = false; };
+
+static BossSpawnBody bossSpawnBody(int bi, float t) {
+    BossSpawnBody b;
+    const float inv = 1.0f - bsClamp01(t);
+    const float eased = 1.0f - inv * inv * inv;
+    float alpha = bsClamp01((t - 0.2f) / 0.6f);
+    switch (bi) {
+        case 0: { // scanned into existence from the antlers down by the moonlight
+            const float crop = bsClamp01((t - 0.25f) / 0.6f);
+            alpha = crop > 0.0f ? 1.0f : 0.0f;
+            b.crop256 = (int)(crop * 256.0f);
+            if (crop > 0.0f && b.crop256 < 1) b.crop256 = 1;
+            break;
+        }
+        case 1: // assembles out of the shards with a prismatic flicker
+            alpha = bsClamp01((t - 0.3f) / 0.5f) * (std::sin(t * 70) > -0.3f ? 1.0f : 0.45f);
+            break;
+        case 2: { // swells up like a mushroom with an overshooting squash-and-stretch wobble
+            const float grow = 0.25f + 0.75f * eased;
+            const float wobble = 0.14f * std::sin(t * 28) * (1.0f - t);
+            b.sx256 = (int)(256.0f * grow * (1.0f + wobble));
+            b.sy256 = (int)(256.0f * grow * (1.0f - wobble));
+            alpha = bsClamp01((t - 0.1f) / 0.4f);
+            break;
+        }
+        case 3: { // rises out of the pool: the part below the surface stays hidden and its bottom edge stays at the surface
+            const float crop = bsClamp01((t - 0.3f) / 0.62f);
+            alpha = crop > 0.0f ? 1.0f : 0.0f;
+            b.crop256 = (int)(crop * 256.0f);
+            if (crop > 0.0f && b.crop256 < 1) b.crop256 = 1;
+            b.sink = true;
+            break;
+        }
+        case 4: // skips into place frame by frame, like time stuttering
+            alpha = t < 0.35f ? 0.0f : ((int)(t * 16) % 3 == 0 ? 0.3f : 1.0f);
+            break;
+        case 5: { // swells with three heartbeats
+            float pulse = 0.0f;
+            for (float beat : { 0.3f, 0.55f, 0.8f }) {
+                const float d = (t - beat) / 0.05f;
+                pulse += std::exp(-d * d);
+            }
+            const float grow = (0.7f + 0.3f * eased) * (1.0f + 0.12f * pulse);
+            b.sx256 = b.sy256 = (int)(256.0f * grow);
+            alpha = bsClamp01((t - 0.1f) / 0.4f);
+            break;
+        }
+        default: alpha = 0.25f + 0.75f * t; break;
+    }
+    b.alpha = bsAlpha(alpha);
+    return b;
+}
+
 static void bossDrawEntity(const RoomData& r, const EnemySpawn& e, int ex, int ey) {
     const auto* bd = Data::findBoss(e.defId);
     if (!bd) return;
     int bi = (int)(bd - &Data::BOSSES[0]);
-    if (bi == 1) {
+    // Nyarlathotep (bi 6) never spawns in; a stray timer must not hide him or draw a circle
+    const bool spawning = e.spawnInMs > 0 && bi != 6;
+    const float spawnT = spawning ? 1.0f - (float)e.spawnInMs / (float)BOSS_SPAWN_IN_MS : 1.0f;
+    if (spawning) bossDrawSpawnFx(bi, ex, ey, spawnT);
+    if (bi == 1 && !spawning) {
         int count = bossIsPhase2(e) ? 3 : 2;
         int shieldSpr = Assets::findEnvSprite("obj_crystal_shield");
         for (int k = 0; k < count; k++) {
@@ -1269,7 +1516,14 @@ static void bossDrawEntity(const RoomData& r, const EnemySpawn& e, int ex, int e
     }
     int frame = (int)((s_eTimeMs / 280u) & 1u);
     int spr = Assets::findBossSprite(bd->spriteKey);
-    Gfx::g_renderer.drawTopBossFx(ex, ey, spr, frame, false, flash, tint, 256);
+    int alpha = 255, sx256 = 256, sy256 = 256, crop256 = 256;
+    bool sink = false;
+    if (spawning) {
+        const BossSpawnBody body = bossSpawnBody(bi, spawnT);
+        if (body.alpha <= 0) return;
+        alpha = body.alpha; sx256 = body.sx256; sy256 = body.sy256; crop256 = body.crop256; sink = body.sink;
+    }
+    Gfx::g_renderer.drawTopBossFx(ex, ey, spr, frame, false, flash, tint, sx256, alpha, crop256, sink, sy256);
     (void)r;
 }
 

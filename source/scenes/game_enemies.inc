@@ -276,6 +276,7 @@ static void killEnemy(RoomData& r, EnemySpawn& e) {
 
 static void damageEnemy(RoomData& r, EnemySpawn& e, int dmgQ4, int16_t knockAng, bool melee) {
     if (!e.alive) return;
+    if (e.spawnInMs > 0) return;
     if (netRedirectEnemyDamage(r, e, dmgQ4)) return;
     s_runHurtEnemy = true;
     if (melee) {
@@ -845,10 +846,19 @@ static void enemyStep(RoomData& r, int idx, int dt) {
     }
 }
 
+// Advances the first-visit spawn-in of an enemy (fade/grow-in drawn from spawnInMs); true while it is still inert.
+static bool enemyTickSpawnIn(EnemySpawn& e, int dt) {
+    if (e.spawnInMs <= 0) return false;
+    e.velXQ = 0;
+    e.velYQ = 0;
+    e.spawnInMs = (int16_t)std::max(0, (int)e.spawnInMs - dt);
+    return true;
+}
+
 ITCM_CODE static void enemySeparation(RoomData& r) {
     for (int i = 0; i < r.enemyCount; i++) {
         EnemySpawn& a = r.enemies[i];
-        if (!a.alive || a.bubbledMs > 0) continue;
+        if (!a.alive || a.bubbledMs > 0 || a.spawnInMs > 0) continue;
         int sepX = 0, sepY = 0; // Q12 px/s
         for (int j = 0; j < r.enemyCount; j++) {
             if (i == j) continue;
@@ -889,6 +899,7 @@ static int updateRoomEnemies(RoomData& r) {
 
     for (int i = 0; i < r.enemyCount; i++) {
         if (!r.enemies[i].alive) continue;
+        if (enemyTickSpawnIn(r.enemies[i], dt)) continue;
         enemyStep(r, i, dt);
     }
     enemySeparation(r);
@@ -897,7 +908,7 @@ static int updateRoomEnemies(RoomData& r) {
         EnemySpawn& e = r.enemies[i];
         if (!e.alive) continue;
         alive++;
-        if (e.isBoss) continue;
+        if (e.isBoss || e.spawnInMs > 0) continue;
         if (enemyIndexOf(e) == EI("tutorial_dummy")) continue;
         enemyIntegrate(r, e, dt);
     }
@@ -926,11 +937,38 @@ static uint32_t enemyTintFor(const EnemySpawn& e, int di) {
     return 0;
 }
 
+// Total length of the first-visit spawn-in: bosses play their own longer entrance
+static int enemySpawnTotalMs(const EnemySpawn& e) { return e.isBoss ? BOSS_SPAWN_IN_MS : ENEMY_SPAWN_IN_MS; }
+
+// Phaser updateEnemySpawnIn: alpha 0.25 -> 1 and scale x0.4 -> x1 over the spawn-in; scale256 is the (already elite-scaled) final scale
+static void enemySpawnFx(const EnemySpawn& e, int baseScale256, int& alpha, int& scale256) {
+    const int t = e.spawnInMs > 0 ? 256 - (e.spawnInMs * 256) / enemySpawnTotalMs(e) : 256;
+    alpha = 64 + (191 * t) / 256;
+    scale256 = (baseScale256 * (102 + (154 * t) / 256)) / 256;
+}
+
+// Dark summoning circle under a spawning enemy: opens over the first 45% of the spawn-in (eased), holds, fades out over the last 30%
+static void enemyDrawSpawnCircle(const EnemySpawn& e, int ex, int ey) {
+    if (e.spawnInMs <= 0) return;
+    const int t = 256 - (e.spawnInMs * 256) / enemySpawnTotalMs(e);
+    const int full = e.isBoss ? 20 : e.isElite ? 13 : 10;
+    const int lin = std::min(256, (t * 256) / 115);
+    const int open = 256 - ((256 - lin) * (256 - lin)) / 256;
+    const int fade = t > 179 ? ((256 - t) * 256) / 77 : 256;
+    const int feetDy = e.isBoss ? 9 : e.isElite ? 6 : 5;
+    Gfx::g_renderer.drawTopSummonCircle(ex, ey + feetDy, (float)(full * open) / 256.0f, fade);
+}
+
 static void drawEnemyEntity(const EnemySpawn& e, const Data::EnemyDef* def, int ex, int ey, int spriteIdx) {
     int di = def ? (int)(def - &Data::ENEMIES[0]) : -1;
     int frame = (di == EI("tutorial_dummy")) ? 0 : (int)((s_eTimeMs / 280u) & 1u);
     const uint32_t tint = (s_netFollowerView && e.netTint) ? e.netTint : enemyTintFor(e, di);
-    Gfx::g_renderer.drawTopEnemyFx(ex, ey, spriteIdx, frame, false, tint, e.isElite ? 346 : 256, e.hitFlashMs > 0);
+    int alpha = 255, scale256 = e.isElite ? 346 : 256;
+    if (e.spawnInMs > 0) {
+        enemyDrawSpawnCircle(e, ex, ey);
+        enemySpawnFx(e, scale256, alpha, scale256);
+    }
+    Gfx::g_renderer.drawTopEnemyFx(ex, ey, spriteIdx, frame, false, tint, scale256, e.hitFlashMs > 0, alpha);
 }
 
 static void drawEnemyProj(const Projectile& pr, int sx, int sy) {

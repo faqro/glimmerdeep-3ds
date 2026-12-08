@@ -3,6 +3,7 @@
 #include "../data/enemies.hpp"
 #include "../data/weapons.hpp"
 #include "../data/items.hpp"
+#include "../net/net.hpp"
 
 namespace Ach {
 
@@ -33,7 +34,8 @@ constexpr int PENDING_MAX = 4;
 Id s_pending[PENDING_MAX];
 int s_pendingCount = 0;
 
-bool cheating() { return g_save.settings().cheatMode != CheatMode::off; }
+// Cheats only exist in singleplayer, so they never taint a co-op run
+bool cheating() { return Net::g_net.mode == Net::Mode::solo && g_save.settings().cheatMode != CheatMode::off; }
 
 } // namespace
 

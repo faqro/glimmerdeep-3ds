@@ -44,6 +44,7 @@ SfxDef sfxDef(SfxId sfx) {
         case SfxId::break_item:     return { "tone_break",       160, 0,   true };
         case SfxId::unlock:         return { "tone_unlock",      140, 0,   true };
         case SfxId::heal:           return { "tone_heal",        140, 0,   true };
+        case SfxId::enemy_spawn:    return { "tone_enemyspawn",  180, 0,   true };
         case SfxId::explosion:      return { "explosion",        380, 60,  true };
         case SfxId::stomp:          return { "stomp",            380, 80,  true };
         case SfxId::meteor_crash:   return { "meteorcrash",      400, 80,  true };

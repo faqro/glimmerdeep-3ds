@@ -3,6 +3,7 @@
 #include "../core/input.hpp"
 #include "../core/audio.hpp"
 #include "../core/rng.hpp"
+#include "../core/username.hpp"
 #include "../gfx/font.hpp"
 #include "../gfx/renderer.hpp"
 #include "../net/net.hpp"
@@ -22,7 +23,6 @@ int s_focus = 0;
 char s_status[64] = "";
 bool s_autoDone = false;
 
-const char* const NAME_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-";
 const char* const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 void label(int row, char* out, size_t n) {
@@ -100,8 +100,8 @@ void activate(int row) {
         case ROW_JOIN: doJoin(nullptr); break;
         case ROW_NAME: {
             char buf[16];
-            if (SceneUi::textInput("Your name", st.name.c_str(), 12, buf, sizeof(buf), NAME_CHARS)) {
-                st.name = buf;
+            if (SceneUi::textInput("Your name", st.name.c_str(), 12, buf, sizeof(buf))) {
+                st.name = sanitizeUsername(buf);
                 g_net.saveSettings();
             }
             redraw();

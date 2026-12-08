@@ -115,7 +115,7 @@ host migration) over [Wiistero](https://github.com/faqro/wiistero).
 - In a run: teammates are drawn in the same room; the earliest-joined player in a room simulates its enemies, the others follow and send their damage to that player (the Phaser rules). Loot,
   crates, shop purchases, healing pillars, floor changes (the host takes the portal once the others are in the boss room), downed players, revives (Revive Totem, Necromancy Altar, pillars, boss
   defeat) and "everyone is down" game over are shared. Teammates' weapon attacks (swings, thrusts, whips and shots, including the syringe) are replayed visually from their `attack` events; the
-  damage itself still arrives as `enemy_hit` messages. Teammates are drawn with the skin they picked (all classic and DLC skins) and their pet follows them, both exactly as in the browser; a 3DS can only
+  damage itself still arrives as `enemy_hit` messages. Teammates are drawn with the skin they picked (all classic and DLC skins) and their pet follows them, both exactly as in the browser (including the reacting cloth cape of the Raider and Emperor skins); a 3DS can only
   choose the classic skins and has no pet of its own. The art comes from `romfs/gfx/skins.dat` and `source/gfx/skin_art.hpp`, regenerated from the Phaser sources by `tools/export_assets.mjs`
   (`GD_SKINS_ONLY=1 node tools/export_assets.mjs` rewrites just those two files). Fist punches and the held Flamethrower / beam weapons are broadcast too (the latter as an `attack` pulse every 100 ms while the button is held). Hit
   flashes, Sluggish / burning tints and particles, and enemy status effects (slowed, burning, frozen, bubbled) are shown on every peer: players' come from their `pstate`, enemies' from optional

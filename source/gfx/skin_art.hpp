@@ -5,12 +5,12 @@
 
 namespace Gfx::SkinArt {
 
-inline constexpr int SKIN_COUNT = 34;
+inline constexpr int SKIN_COUNT = 42;
 inline constexpr int CLASSIC_SKIN_COUNT = 8;
-inline constexpr int PET_COUNT = 24;
-inline constexpr const char* SKIN_IDS[SKIN_COUNT] = { "lavender", "cyan", "rose", "mint", "amber", "indigo", "coral", "ghost", "wizard", "hitman", "skeleton", "robot", "astronaut", "demon", "zombie", "plague_doctor", "toga", "aviator", "pirate", "ninja", "knight", "cyberpunk", "alien", "vampire", "chef", "clown", "cowboy", "samurai", "mummy", "mushroom", "scarecrow", "royal", "diver", "frog" };
+inline constexpr int PET_COUNT = 29;
+inline constexpr const char* SKIN_IDS[SKIN_COUNT] = { "lavender", "cyan", "rose", "mint", "amber", "indigo", "coral", "ghost", "wizard", "hitman", "skeleton", "robot", "astronaut", "demon", "zombie", "plague_doctor", "toga", "aviator", "pirate", "ninja", "knight", "cyberpunk", "alien", "vampire", "chef", "clown", "cowboy", "samurai", "mummy", "mushroom", "scarecrow", "royal", "diver", "frog", "raider", "nyarlathotep", "emperor", "chicken_man", "banana_man", "biohazard", "demoness", "flames" };
 
-enum class PetStyle : uint8_t { cat, dog, bird, hop, float_ };
+enum class PetStyle : uint8_t { cat, dog, bird, hop, float_, crawl, slither };
 struct PetDef { const char* id; PetStyle style; int speed; float scale; bool ghost; };
 inline constexpr PetDef PETS[PET_COUNT] = {
     { "tabby_cat", PetStyle::cat, 96, 1.0f, false },
@@ -37,6 +37,11 @@ inline constexpr PetDef PETS[PET_COUNT] = {
     { "phantom_kitty", PetStyle::float_, 94, 1.0f, true },
     { "glimmer_slime", PetStyle::hop, 78, 1.0f, false },
     { "toadstool_pal", PetStyle::dog, 72, 1.0f, false },
+    { "snow_bunny", PetStyle::hop, 82, 1.0f, false },
+    { "cocoa_bunny", PetStyle::hop, 84, 1.0f, false },
+    { "lop_bunny", PetStyle::hop, 80, 1.0f, false },
+    { "sleepy_turtle", PetStyle::crawl, 11, 1.0f, false },
+    { "garden_snake", PetStyle::slither, 70, 1.0f, false },
 };
 
 // Texture key of every projectile cell (index = Assets::findProjSprite(key) - Assets::PROJ_BASE), so a shot can be named to the other players

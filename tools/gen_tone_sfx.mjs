@@ -28,10 +28,12 @@ const TONES = [
   ['tone_break', [[0, 240, 80, 0.22, 'square', 0.08]]],
   ['tone_unlock', [[0, 440, 660, 0.12, 'triangle', 0.07], [0.09, 660, 880, 0.16, 'triangle', 0.07]]],
   ['tone_heal', [[0, 440, 587, 0.14, 'sine', 0.07], [0.1, 587, 880, 0.18, 'sine', 0.07]]],
+  ['tone_enemyspawn', [[0, 80, 240, 0.36, 'sine', 0.09], [0, 160, 420, 0.3, 'triangle', 0.035], [0.11, 720, 190, 0.26, 'triangle', 0.035]]],
 ];
 
-function renderTone(buf, [start, f0, f1, dur, type, gainVal]) {
+function renderTone(buf, [start, f0, f1, dur, type, gainVal], peakGain) {
   const g0 = gainVal * 2;
+  const rel = gainVal / peakGain; // layers quieter than the file's loudest layer are scaled down relative to it
   const ratio = f1 / f0;
   const lnR = Math.log(ratio);
   const wave = WAVE[type];
@@ -45,7 +47,7 @@ function renderTone(buf, [start, f0, f1, dur, type, gainVal]) {
       const env = Math.pow(0.001 / g0, t / dur);
       acc += wave(phase) * env;
     }
-    buf[off + i] += acc / OVERSAMPLE;
+    buf[off + i] += (acc / OVERSAMPLE) * rel;
   }
 }
 
@@ -75,7 +77,8 @@ fs.mkdirSync(outDir, { recursive: true });
 for (const [name, layers] of TONES) {
   const total = Math.max(...layers.map(([s, , , d]) => s + d));
   const buf = new Float64Array(Math.ceil(total * RATE) + 1);
-  for (const layer of layers) renderTone(buf, layer);
+  const peakGain = Math.max(...layers.map(([, , , , , g]) => g));
+  for (const layer of layers) renderTone(buf, layer, peakGain);
   writeWav(name, buf);
 }
 console.log(`wrote ${TONES.length} tone samples to ${outDir}`);

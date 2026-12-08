@@ -1,7 +1,8 @@
 #pragma once
 #include <cstdint>
 #include <cstddef>
-
+#include <string>
+#include "username.hpp"
 enum class CheatMode : uint8_t {
     off = 0,
     immortal,
@@ -75,10 +76,25 @@ inline uint16_t packName(const uint8_t idx[NAME_LEN]) {
 inline void unpackName(uint16_t v, uint8_t idx[NAME_LEN]) {
     for (int i = 0; i < NAME_LEN; i++) idx[i] = (uint8_t)((v >> (5 * i)) & 31);
 }
+// Applies the username rules (see username.hpp) to packed initials; names with no letter or digit become 0 (unnamed)
+inline uint16_t sanitizeName(uint16_t v) {
+    uint8_t idx[NAME_LEN];
+    unpackName(v, idx);
+    std::string raw;
+    for (int i = 0; i < NAME_LEN; i++) raw += nameChar(idx[i]);
+    const std::string clean = sanitizeUsername(raw, "");
+    uint8_t out[NAME_LEN] = {};
+    for (size_t i = 0; i < clean.size() && i < (size_t)NAME_LEN; i++) {
+        for (int k = 0; k < NAME_ALPHABET; k++) {
+            if (nameChar(k) == clean[i]) { out[i] = (uint8_t)k; break; }
+        }
+    }
+    return packName(out);
+}
 // Writes NAME_LEN characters + NUL; an unnamed entry (0) or all-space name reads "---"
 inline void formatName(uint16_t v, char out[NAME_LEN + 1]) {
     uint8_t idx[NAME_LEN];
-    unpackName(v, idx);
+    unpackName(sanitizeName(v), idx);
     bool any = false;
     for (int i = 0; i < NAME_LEN; i++) { out[i] = nameChar(idx[i]); if (idx[i]) any = true; }
     out[NAME_LEN] = '\0';

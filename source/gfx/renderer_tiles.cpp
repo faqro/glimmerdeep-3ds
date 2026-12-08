@@ -2,7 +2,7 @@
 // Palette layout: 1 floorDark, 2 floorLight, 3 wallDark, 4 wallTop, 5 accent, 6 arrow yellow,
 // 7 gate backing, 8 gate frame, 9 gate bar, 10 gate bar highlight, 11 gate crossbar,
 // 12/13 secret-crack hint over wallTop/wallDark (boss-gate orange/centre in the Level 7 hallway),
-// 14 obstacle accent (Level 7: void vein A), 15 (Level 7: void vein B).
+// 14 obstacle accent (Level 7: void vein A), 15 (Level 7: void vein B), 16..20 reinforced anvil-door block (fixed grays).
 // The tiles are painted into a 256x64 RGBA texture (16 cells of 16x16 per row) whenever the biome palette changes.
 #include "renderer.hpp"
 #include <cstdlib>
@@ -66,6 +66,17 @@ uint8_t veinPix(int x, int y, uint8_t floorIdx) {
     return floorIdx;
 }
 
+// Reinforced stone block of the door to an anvil room (palette 16..20: outline, body, light edge, cross bars, rivets)
+uint8_t reinforcedPix(int x, int y) {
+    uint8_t c = (x == 0 || x == 15 || y == 0 || y == 15) ? 16 : 17;
+    if (c == 17) {
+        if ((y == 1 && x >= 1 && x <= 14) || (x == 1 && y >= 1 && y <= 14)) c = 18;
+        if (((x == 7 || x == 8) && y >= 1 && y <= 14) || ((y == 7 || y == 8) && x >= 1 && x <= 14)) c = 19;
+        if (inRect(x, y, 3, 3, 2, 2) || inRect(x, y, 11, 3, 2, 2) || inRect(x, y, 3, 11, 2, 2) || inRect(x, y, 11, 11, 2, 2)) c = 20;
+    }
+    return c;
+}
+
 uint16_t mix15(uint16_t fg, uint16_t bg, int alpha256) {
     int fr = fg & 31, fgn = (fg >> 5) & 31, fb = (fg >> 10) & 31;
     int br = bg & 31, bgn = (bg >> 5) & 31, bb = (bg >> 10) & 31;
@@ -78,7 +89,7 @@ uint16_t mix15(uint16_t fg, uint16_t bg, int alpha256) {
 // Room texture cell of every tile kind
 enum Slot {
     S_FLOOR_DARK, S_FLOOR_LIGHT, S_WALL_DARK, S_WALL_TOP, S_PILLAR, S_SECRET, S_PILLAR_TALL, S_SECRET_TALL, S_OBSTACLE, S_OBSTACLE_TALL,
-    S_GATE_BOSS, S_GATE_BOSS_TALL, S_VEIN_DARK, S_VEIN_LIGHT, S_ARROW_N, S_ARROW_S, S_ARROW_W, S_ARROW_E, S_GATE_H, S_GATE_V, S_COUNT
+    S_GATE_BOSS, S_GATE_BOSS_TALL, S_VEIN_DARK, S_VEIN_LIGHT, S_ARROW_N, S_ARROW_S, S_ARROW_W, S_ARROW_E, S_GATE_H, S_GATE_V, S_REINFORCED, S_COUNT
 };
 
 uint8_t cellPix(int slot, int x, int y) {
@@ -102,6 +113,7 @@ uint8_t cellPix(int slot, int x, int y) {
         case S_ARROW_W: return arrowPix(x, y, 2);
         case S_ARROW_E: return arrowPix(x, y, 3);
         case S_GATE_H: return gatePix(x, y, true);
+        case S_REINFORCED: return reinforcedPix(x, y);
         default: return gatePix(x, y, false);
     }
 }
@@ -125,14 +137,19 @@ void Renderer::resetRoomPalette() {
     roomPal_[13] = RGB15(14, 10, 18);
     roomPal_[14] = RGB15(18, 12, 20);
     roomPal_[15] = RGB15(0, 0, 0);
+    roomPal_[16] = RGB15(3, 5, 6);    // 0x1f2937 reinforced block outline
+    roomPal_[17] = RGB15(13, 14, 16); // 0x6b7280 body
+    roomPal_[18] = RGB15(19, 20, 21); // 0x9ca3af light edge
+    roomPal_[19] = RGB15(6, 8, 10);   // 0x374151 cross bars
+    roomPal_[20] = RGB15(26, 26, 27); // 0xd1d5db rivets
     roomDirty_ = true;
 }
 
 void Renderer::buildRoomTexture() {
     roomDirty_ = false;
     static uint32_t img[256 * 64];
-    uint32_t colors[16];
-    for (int i = 0; i < 16; i++) colors[i] = i ? texelFromRgb15(roomPal_[i]) : 0u;
+    uint32_t colors[21];
+    for (int i = 0; i < 21; i++) colors[i] = i ? texelFromRgb15(roomPal_[i]) : 0u;
     for (int s = 0; s < S_COUNT; s++)
         for (int y = 0; y < 16; y++)
             for (int x = 0; x < 16; x++) img[((s / 16) * 16 + y) * 256 + (s % 16) * 16 + x] = colors[cellPix(s, x, y)];
@@ -156,6 +173,7 @@ int Renderer::roomSlot(uint8_t rt, bool& wall) const {
         case RT_OBSTACLE_TALL: wall = true; return S_OBSTACLE_TALL;
         case RT_BOSS_GATE: wall = true; return S_GATE_BOSS;
         case RT_BOSS_GATE_TALL: wall = true; return S_GATE_BOSS_TALL;
+        case RT_REINFORCED: wall = true; return S_REINFORCED;
         case RT_FLOOR_DARK_VEIN: return S_VEIN_DARK;
         case RT_FLOOR_LIGHT_VEIN: return S_VEIN_LIGHT;
         case RT_DOOR_OPEN_N: return S_ARROW_N;

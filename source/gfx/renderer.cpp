@@ -55,7 +55,7 @@ uint32_t kProcPal(int idx) {
 } // namespace
 
 // Procedural 32x32 sprite slots (atlas row y = 448)
-enum Proc32 { P32_SLASH_LARGE = 0, P32_METEOR, P32_TRAIL, P32_RING, P32_BLAZE, P32_ICE_FILL, P32_ICE_BORDER, P32_ICE_CRACK, P32_WARD_RIM, P32_WARD_FILL, P32_GLOW };
+enum Proc32 { P32_SLASH_LARGE = 0, P32_METEOR, P32_TRAIL, P32_RING, P32_BLAZE, P32_ICE_FILL, P32_ICE_BORDER, P32_ICE_CRACK, P32_WARD_RIM, P32_WARD_FILL, P32_GLOW, P32_SUMMON_FILL, P32_SUMMON_RIM };
 
 static inline int proc32X(int slot) { return (slot % 8) * 32; }
 static inline int proc32Y(int slot) { return 448 + (slot / 8) * 32; }
@@ -136,6 +136,9 @@ void Renderer::paintProcedural(uint32_t* img) {
             if (d2 <= 15 * 15) px32(P32_GLOW, px, py, WHITE, d2 <= 6 * 6 ? 180 : (d2 <= 10 * 10 ? 110 : 40));
             if (d2 <= 13 * 13) px32(P32_WARD_FILL, px, py, 25);
             if (d2 <= 13 * 13 && d2 >= 12 * 12) px32(P32_WARD_RIM, px, py, 24);
+            const float sd = ((px + 0.5f - 16.0f) * (px + 0.5f - 16.0f) + (py + 0.5f - 16.0f) * (py + 0.5f - 16.0f));
+            if (sd <= 15.2f * 15.2f) px32(P32_SUMMON_FILL, px, py, WHITE);
+            if (sd <= 15.2f * 15.2f && sd >= 12.8f * 12.8f) px32(P32_SUMMON_RIM, px, py, WHITE);
         }
     }
     for (int py = 2; py <= 30; py++) {
@@ -255,7 +258,8 @@ void Renderer::buildSkinSheets() {
     skinsLoaded_ = false;
     FILE* f = std::fopen("romfs:/gfx/skins.dat", "rb");
     if (!f) return;
-    constexpr int TW = 512, TH = 256, SKIN_W = 96, SKIN_H = 24, PET_W = 48, PET_H = 16, PET_Y = 168;
+    constexpr int TW = 512, TH = 512, SKIN_W = 96, SKIN_H = 24, PET_W = 48, PET_H = 16, PET_Y = 240;
+    static_assert(((SkinArt::SKIN_COUNT + 4) / 5) * SKIN_H <= PET_Y && PET_Y + ((SkinArt::PET_COUNT + 9) / 10) * PET_H <= TH, "skin / pet sheets overflow the skin texture");
     uint32_t* img = static_cast<uint32_t*>(std::calloc((size_t)TW * TH, 4));
     uint8_t head[6];
     bool ok = img && std::fread(head, 1, 6, f) == 6 && std::memcmp(head, "GSKN", 4) == 0 && head[4] == SkinArt::SKIN_COUNT && head[5] == SkinArt::PET_COUNT;

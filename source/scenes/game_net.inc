@@ -12,16 +12,49 @@ using NJson = Net::Json;
 
 namespace {
 
+// Capes and hair that trail a skin (CAPED_SKINS in the Phaser data/palettes.ts, systems/CapeSystem.ts). A skin has up to MAX_TRAILS of
+// them, drawn in order (later over earlier, all behind the sprite). `widths` are the strip widths in sprite px top-down, `anchor` is the y
+// offset from the sprite's centre where the chain hangs.
+constexpr int MAX_TRAIL_STRIPS = 6, MAX_TRAILS = 2;
+struct TrailStyle {
+    uint32_t color, edge, trim, shade;
+    int strips;
+    int anchor;
+    uint8_t widths[MAX_TRAIL_STRIPS];
+};
+constexpr TrailStyle TRAIL_RAIDER[] = { { 0xc2a173, 0x8f7048, 0x6b5233, 0xa8864f, 4, 3, { 10, 11, 12, 13 } } };
+constexpr TrailStyle TRAIL_EMPEROR[] = { { 0xf8fafc, 0xcbd5e1, 0xfbbf24, 0xe2e8f0, 4, 3, { 10, 11, 12, 13 } } };
+constexpr TrailStyle TRAIL_DEMONESS[] = { { 0x34304a, 0x34304a, 0x262235, 0x2b2840, 5, -4, { 10, 11, 11, 11, 11, 0 } } };
+
+static int trailsFor(const std::string& skin, const TrailStyle*& out) {
+    struct Entry { const char* id; const TrailStyle* t; int n; };
+    static const Entry TABLE[] = {
+        { "raider", TRAIL_RAIDER, 1 }, { "emperor", TRAIL_EMPEROR, 1 }, { "demoness", TRAIL_DEMONESS, 1 },
+    };
+    for (const Entry& e : TABLE) {
+        if (skin == e.id) {
+            out = e.t;
+            return e.n;
+        }
+    }
+    out = nullptr;
+    return 0;
+}
+
 struct RemotePet {
     int idx = -1; // Gfx::SkinArt::PETS index (-1 = this player has none)
     bool active = false, flying = false, left = false;
-    float x = 0, y = 0, z = 0;
+    float x = 0, y = 0, z = 0, visY = 0; // visY: visual-only vertical offset (snake wriggle)
     int animMs = 0, hopMs = 0, hopCdMs = 0, frame = 0;
 };
 
 struct RemotePlayer {
     std::string id, name, paletteId;
     int skin = -1; // Gfx::skinIndexOf(paletteId): the 3DS draws every Phaser skin, it just cannot pick the DLC ones
+    const TrailStyle* trails = nullptr; // set for the skins with a cape / hair
+    int trailCount = 0;
+    bool trailLive = false;
+    float trailX[MAX_TRAILS][MAX_TRAIL_STRIPS] = {}, trailY[MAX_TRAILS][MAX_TRAIL_STRIPS] = {};
     RemotePet pet;
     int gx = 0, gy = 0;
     float tx = 0, ty = 0, vx = 0, vy = 0; // last received position / velocity
@@ -384,6 +417,9 @@ static void netApplyPlayerState(const NJson& st, const std::string& peer) {
     rp.paletteId = lp->paletteId;
     rp.tint = Net::paletteTint(lp->paletteId);
     rp.skin = Gfx::skinIndexOf(lp->paletteId.c_str());
+    const TrailStyle* prevTrails = rp.trails;
+    rp.trailCount = trailsFor(lp->paletteId, rp.trails);
+    if (rp.trails != prevTrails) rp.trailLive = false;
     // Pets are only ever shown, never chosen, on the 3DS
     const std::string petId = st.get("petId").asString("");
     const int petIdx = petId.empty() ? -1 : Gfx::petIndexOf(petId.c_str());
@@ -893,6 +929,11 @@ static void netApplyRoomState(RoomData& r, const NJson& s) {
     r.cleared = s.get("cleared").asBool(r.cleared);
     r.doorsLocked = s.get("doorsLocked").asBool(r.doorsLocked);
     if (s.has("bossDefeated")) r.bossDefeated = s.get("bossDefeated").asBool(false);
+    if (syncAnvilDoors()) {
+        s_solidRoom = nullptr;
+        buildRoomTilemap();
+        redrawSubScreen();
+    }
     netApplyEnemyList(r, s.get("enemies"), current, true);
     if (current) {
         if (s.has("projectiles")) netApplyProjectiles(r, s.get("projectiles"));
@@ -921,6 +962,7 @@ static int netUpdateFollowerEnemies(RoomData& r, int dt) {
         EnemySpawn& e = r.enemies[i];
         if (!e.alive) continue;
         alive++;
+        if (enemyTickSpawnIn(e, dt)) continue; // this peer's own spawn-in: no gliding, no contact damage
         if (e.hitFlashMs > 0) e.hitFlashMs = (int16_t)std::max(0, e.hitFlashMs - dt);
         if (e.netHitGuardMs > 0) e.netHitGuardMs = (int16_t)std::max(0, e.netHitGuardMs - dt);
         // Status timers follow the last published values (the burning particles come from wUpdateTimers)
@@ -1130,6 +1172,8 @@ static void netHandleInteract(const NJson& ev, const std::string& from) {
             r->healingPillars[idx].used = true;
             if (r == &curRoom()) buildRoomTilemap();
         }
+    } else if (kind == "anvil_use" && r) {
+        r->anvilUsed = true;
     } else if (kind == "buy" && r) {
         const int idx = (int)ev.get("uses").asInt(-1);
         if (idx >= 0 && idx < 3) r->shopStock[idx].sold = true;
@@ -1231,6 +1275,10 @@ static void netApplyWorldSync(const NJson& sync) {
             buildRoomTilemap();
             redrawSubScreen();
         }
+    }
+    if (syncAnvilDoors()) {
+        s_solidRoom = nullptr;
+        buildRoomTilemap();
     }
     redrawSubScreen();
 }
@@ -1394,7 +1442,7 @@ static void netUpdatePet(const RoomData& r, RemotePlayer& owner, int dtMs, float
     const float dt = (float)dtMs / 1000.0f;
     const float targetX = clampf(owner.x + (owner.flipX ? 16 : -16), 22, std::max(22.0f, W - 22));
     const float targetY = clampf(owner.y + 6, 22, std::max(22.0f, H - 22));
-    const bool ground = def.style == PS::cat || def.style == PS::dog || def.style == PS::hop;
+    const bool ground = def.style == PS::cat || def.style == PS::dog || def.style == PS::hop || def.style == PS::crawl || def.style == PS::slither;
     float safeX = targetX, safeY = targetY;
     bool hasSafe = true;
     if (ground && !netPetOverFloor(r, safeX, safeY)) {
@@ -1405,13 +1453,11 @@ static void netUpdatePet(const RoomData& r, RemotePlayer& owner, int dtMs, float
             hasSafe = false;
         }
     }
-    if (std::hypot(p.x - owner.x, p.y - owner.y) > 170 && (!ground || hasSafe)) {
-        p.x = safeX;
-        p.y = safeY;
-    }
+    // Pets never teleport to a distant owner; they are placed beside the owner on room entry or respawn.
     const float dist = std::hypot(p.x - safeX, p.y - safeY);
     const float speed = (float)def.speed;
     int frame = 0;
+    p.visY = 0;
     if (def.style == PS::bird) {
         const bool shouldFly = !netPetOverFloor(r, p.x, p.y) || dist > 26 || (p.flying && dist > 9);
         p.flying = shouldFly;
@@ -1446,17 +1492,63 @@ static void netUpdatePet(const RoomData& r, RemotePlayer& owner, int dtMs, float
             }
         }
     } else {
-        const bool cat = def.style == PS::cat;
+        const bool cat = def.style == PS::cat, crawl = def.style == PS::crawl, slither = def.style == PS::slither;
         if (dist > 10 && hasSafe) {
-            netPetMove(r, p, safeX, safeY, std::min(speed, 32 + dist * 1.6f) * dt, true);
+            netPetMove(r, p, safeX, safeY, (crawl ? speed : std::min(speed, 32 + dist * 1.6f)) * dt, true);
             p.animMs += dtMs;
-            frame = (p.animMs / (cat ? 120 : 155)) % 2 == 0 ? 1 : 2;
-            p.z = std::fabs(std::sin(timeMs * (cat ? 0.016f : 0.012f))) * 1.4f;
+            if (slither) {
+                frame = (p.animMs / 170) % 3;
+                p.z = 0;
+                p.visY = std::sin(timeMs * 0.014f) * 1.2f;
+            } else {
+                frame = (p.animMs / (cat ? 120 : crawl ? 700 : 155)) % 2 == 0 ? 1 : 2;
+                p.z = crawl ? 0.0f : std::fabs(std::sin(timeMs * (cat ? 0.016f : 0.012f))) * 1.4f;
+            }
         } else {
             p.z = 0;
         }
     }
     p.frame = frame;
+}
+
+// Phaser CapeSystem.step: chains of strips hung from the shoulders (or the head, for hair), each easing towards the one above it
+// (frame-rate independent)
+static void netStepCape(RemotePlayer& rp, int dt) {
+    if (!rp.trails || rp.gx != s_player.gx || rp.gy != s_player.gy) {
+        rp.trailLive = false;
+        return;
+    }
+    const float s = rp.giant && !rp.downed ? 474.0f / 256.0f : 1.0f; // the sprite's scale (Phaser setScale(1.85) when giant)
+    const float ax = rp.x;
+    bool reset = !rp.trailLive;
+    for (int t = 0; t < rp.trailCount && !reset; t++) {
+        const float ay = rp.y + (float)rp.trails[t].anchor * s;
+        reset = std::hypot(rp.trailX[t][0] - ax, rp.trailY[t][0] - ay) > 28.0f;
+    }
+    const float k = 1.0f - std::exp(-(float)std::min(64, dt) * 0.036f);
+    for (int t = 0; t < rp.trailCount; t++) {
+        const int strips = rp.trails[t].strips;
+        float* cx = rp.trailX[t];
+        float* cy = rp.trailY[t];
+        const float ay = rp.y + (float)rp.trails[t].anchor * s;
+        const float seg = (rp.trails[t].anchor > 0 ? 1.25f : 2.0f) * s; // capes hang shorter than hair
+        if (reset) {
+            for (int i = 0; i < strips; i++) {
+                cx[i] = ax;
+                cy[i] = ay + (float)i * seg;
+            }
+        }
+        cx[0] = ax;
+        cy[0] = ay;
+        for (int i = 1; i < strips; i++) {
+            const float px = cx[i - 1], py = cy[i - 1];
+            float x = cx[i] + (px - cx[i]) * k;
+            float y = cy[i] + (py + seg - cy[i]) * k;
+            cx[i] = std::min(px + 5.0f * s, std::max(px - 5.0f * s, x));
+            cy[i] = std::min(py + 1.7f * seg, std::max(py + 0.5f * seg, y));
+        }
+    }
+    rp.trailLive = true;
 }
 
 static void netUpdate(int dt) {
@@ -1502,11 +1594,13 @@ static void netUpdate(int dt) {
         if (dist > 48.0f) {
             rp.x = px;
             rp.y = py;
+            rp.pet.active = false; // the owner jumped (respawn): the pet is placed beside them again
         } else if (dist > 0.15f) {
             const float f = 1.0f - std::exp(-(float)dt * 0.022f);
             rp.x += (px - rp.x) * f;
             rp.y += (py - rp.y) * f;
         }
+        netStepCape(rp, dt);
         if (rp.pet.idx >= 0 && rp.placed && rp.gx == s_player.gx && rp.gy == s_player.gy) netUpdatePet(curRoom(), rp, dt, (float)now);
         else rp.pet.active = false;
     }
@@ -1572,6 +1666,83 @@ static bool netDownedFrame(int dt) {
     return true;
 }
 
+// The trails are drawn just behind the player sprite (same layer, one depth step lower, later trails over earlier ones through the draw
+// order): outlines of every strip first, then the strips
+static void netDrawCape(const RemotePlayer& rp, int camX, int camY, int64_t nowMs) {
+    const float s = rp.giant && !rp.downed ? 474.0f / 256.0f : 1.0f;
+    const float sway = (float)std::sin((double)nowMs * 0.006) * 0.5f * s;
+    const int sx = (int)std::lround(rp.x) - camX, sy = (int)std::lround(rp.y) - camY;
+    const int depth = 6000 + sy + camY + 6 - 1;
+    const int prio = Gfx::g_renderer.wallPrio(sx, sy);
+    auto rect = [&](int x, int y, int w, int hh, uint32_t rgb) {
+        Gfx::g_renderer.drawTopSolid((float)(x - camX) + (float)w * 0.5f, (float)(y - camY) + (float)hh * 0.5f, (float)w, (float)hh, rgb, 255, depth, 0, false, prio);
+    };
+    for (int t = 0; t < rp.trailCount; t++) {
+        const TrailStyle& st = rp.trails[t];
+        const int n = st.strips;
+        const int h = (int)std::ceil((st.anchor > 0 ? 1.25f : 2.0f) * s * 1.5f);
+        int rx[MAX_TRAIL_STRIPS], ry[MAX_TRAIL_STRIPS], rw[MAX_TRAIL_STRIPS];
+        for (int i = 0; i < n; i++) {
+            rw[i] = (int)std::floor((float)st.widths[i] * s + 0.5f);
+            rx[i] = (int)std::floor(rp.trailX[t][i] + sway * ((float)i / (float)(n - 1)) - (float)st.widths[i] * s * 0.5f + 0.5f);
+            ry[i] = (int)std::floor(rp.trailY[t][i] + 0.5f);
+        }
+        for (int i = 0; i < n; i++) rect(rx[i] - 1, ry[i], rw[i] + 2, h, 0x100d24);
+        for (int i = 0; i < n; i++) {
+            const bool last = i == n - 1;
+            rect(rx[i], ry[i], rw[i], h, last ? st.trim : st.color);
+            if (!last) rect(rx[i] + (int)std::floor((float)rw[i] * 0.5f + 0.5f) - 1, ry[i], 2, h, st.shade);
+            rect(rx[i], ry[i], 1, h, st.edge);
+            rect(rx[i] + rw[i] - 1, ry[i], 1, h, st.edge);
+        }
+    }
+}
+
+// The Flames skin's fire (systems/FlameSystem.ts): nine tongues behind the player rising past the head, four small licks over the body.
+// layer 0 = back (one depth step behind the sprite), 1 = front (one in front, alpha 0.9)
+static void netDrawFlames(const RemotePlayer& rp, int camX, int camY, int64_t nowMs, int layer) {
+    static constexpr float BACK_X[9] = { -8, -6, -4, -2, 0, 2, 4, 6, 8 }, BACK_H[9] = { 8, 11, 14, 17, 18, 17, 14, 11, 8 };
+    static constexpr float FRONT_X[4] = { -6, -3, 3, 6 }, FRONT_H[4] = { 5, 7, 7, 5 };
+    static constexpr uint32_t BACK_COL[3] = { 0xdc2626, 0xf97316, 0xfbbf24 }, FRONT_COL[3] = { 0xf97316, 0xfbbf24, 0xfff7c2 };
+    const float s = rp.giant && !rp.downed ? 474.0f / 256.0f : 1.0f;
+    const double t = (double)nowMs;
+    const int cx = (int)std::lround(rp.x) - camX, cy = (int)std::lround(rp.y) - camY;
+    const int depth = 6000 + cy + camY + 6 + (layer ? 1 : -1);
+    const int alpha = layer ? 230 : 255;
+    const int prio = Gfx::g_renderer.wallPrio(cx, cy);
+    auto jsRound = [](float v) { return (int)std::floor(v + 0.5f); };
+    auto tongue = [&](float x, float baseY, float h, float widthScale, const uint32_t* cols) {
+        const int px = std::max(1, jsRound(widthScale));
+        auto bar = [&](int w, float from, float to, uint32_t color) {
+            const int bw = w * px, bh = std::max(1, jsRound(to - from));
+            const int rx = jsRound(x - (float)bw * 0.5f), ry = jsRound(baseY - to);
+            Gfx::g_renderer.drawTopSolid((float)rx + (float)bw * 0.5f, (float)ry + (float)bh * 0.5f, (float)bw, (float)bh, color, alpha, depth, 0, false, prio);
+        };
+        bar(3, 0, h * 0.55f, cols[0]);
+        bar(2, h * 0.55f, h * 0.82f, cols[0]);
+        bar(1, h * 0.82f, h, cols[0]);
+        bar(2, 0, h * 0.4f, cols[1]);
+        bar(1, h * 0.4f, h * 0.65f, cols[1]);
+        bar(1, 0, h * 0.28f, cols[2]);
+    };
+    if (layer == 0) {
+        for (int i = 0; i < 9; i++) {
+            const double phase = i * 1.7;
+            const double flick = std::sin(t * 0.011 + phase) * 0.6 + std::sin(t * 0.0173 + phase * 1.3) * 0.4;
+            const float h = std::max(4.0f, BACK_H[i] + (float)flick * 4.0f);
+            const float sway = (float)(std::sin(t * 0.008 + phase) * 1.3);
+            tongue((float)cx + (BACK_X[i] + sway) * s, (float)cy + 7.0f * s, h * s, s, BACK_COL);
+        }
+    } else {
+        for (int i = 0; i < 4; i++) {
+            const double phase = 3 + i * 2.3;
+            const double flick = std::sin(t * 0.014 + phase) * 0.6 + std::sin(t * 0.021 + phase * 1.1) * 0.4;
+            const float h = std::max(2.0f, FRONT_H[i] + (float)flick * 3.0f);
+            tongue((float)cx + FRONT_X[i] * s, (float)cy + 9.0f * s, h * s, s * 0.7f, FRONT_COL);
+        }
+    }
+}
+
 static void netDrawRemotePlayers(int camX, int camY, uint32_t restoreTint) {
     if (!netActive()) return;
     const int64_t now = netNowMs();
@@ -1584,8 +1755,13 @@ static void netDrawRemotePlayers(int camX, int camY, uint32_t restoreTint) {
         else if (rp.animState == 1) frame = (now / 160) % 2 == 0 ? 2 : 3;
         else frame = (int)((now / 380) % 2);
         const bool useSkin = rp.skin >= 0;
-        Gfx::g_renderer.setPlayerTintRgb(rp.sluggish && !rp.downed ? 0x55ff88 : (useSkin || rp.tint == 0xFFFFFF ? 0 : rp.tint));
+        static const int FLAMES_SKIN = Gfx::skinIndexOf("flames");
+        const bool flames = useSkin && rp.skin == FLAMES_SKIN && !rp.downed;
+        if (rp.trails && rp.trailLive && !rp.downed && useSkin) netDrawCape(rp, camX, camY, now);
+        if (flames) netDrawFlames(rp, camX, camY, now, 0);
+        Gfx::g_renderer.setPlayerTintRgb(rp.sluggish && !rp.downed ? 0x55ff88 : (rp.burning && !rp.downed ? 0xffbe85 : (useSkin || rp.tint == 0xFFFFFF ? 0 : rp.tint)));
         Gfx::g_renderer.drawTopPlayer((int)std::lround(rp.x) - camX, (int)std::lround(rp.y) - camY, frame, rp.flipX, rp.hitFlashMs > 0, rp.giant && !rp.downed, rp.skin);
+                if (flames) netDrawFlames(rp, camX, camY, now, 1);
     }
     Gfx::g_renderer.setPlayerTintRgb(restoreTint);
 
@@ -1594,7 +1770,7 @@ static void netDrawRemotePlayers(int camX, int camY, uint32_t restoreTint) {
         if (!rp.pet.active || rp.gx != s_player.gx || rp.gy != s_player.gy) continue;
         const RemotePet& p = rp.pet;
         const Gfx::SkinArt::PetDef& def = Gfx::SkinArt::PETS[p.idx];
-        const int sx = (int)std::lround(p.x) - camX, sy = (int)std::lround(p.y - p.z) - camY;
+        const int sx = (int)std::lround(p.x) - camX, sy = (int)std::lround(p.y - p.z + p.visY) - camY;
         // Phaser's 9x4 ellipse shadow (scaled by the pet and by how high it is), as three stacked bars
         const float sh = std::max(0.55f, 1.0f - p.z * 0.045f) * def.scale;
         const int gx = (int)std::lround(p.x) - camX, gy = (int)std::lround(p.y + 5) - camY;
@@ -1653,6 +1829,11 @@ static void netOnPillarUse(RoomData& r, int idx) {
     NJson j = netInteractBase("pillar_use", r.gx, r.gy);
     j.set("uses", idx);
     Net::g_net.broadcastInteract(j);
+}
+
+static void netOnAnvilUse(RoomData& r) {
+    if (!netActive()) return;
+    Net::g_net.broadcastInteract(netInteractBase("anvil_use", r.gx, r.gy));
 }
 
 // ---------------------------------------------------------------------------------------------

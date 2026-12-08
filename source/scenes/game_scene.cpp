@@ -188,6 +188,7 @@ static void netUpdateVisualProjectile(Projectile& pr, RoomData& r);
 static void netReplayRemoteAttack(const Net::Json& ev, const std::string& peer);
 static void netResetTargets();
 static void netOnPillarUse(RoomData& r, int idx);
+static void netOnAnvilUse(RoomData& r);
 static void netDrawRemotePlayers(int camX, int camY, uint32_t restoreTint);
 static void netSetupCallbacks();
 static bool netDownedFrame(int dt);
@@ -270,6 +271,7 @@ static int s_staminaRegenMs = 0;
 static int s_statusTickMs = 0;
 static int s_burnFxMs = 0;
 static int s_doorCooldownMs = 0;
+static int s_roomEntryGraceMs = 0;
 static bool s_dailyRun = true;
 static bool s_tutorialReturnToMenu = false;
 static uint32_t s_shopClosedFrame = 0;
@@ -310,6 +312,22 @@ static int countCompletedRooms(const FloorData& f) {
     return n;
 }
 static RoomData& curRoom() { return s_floor.rooms[s_player.gy][s_player.gx]; }
+
+// The reinforced door of the floor's anvil room opens for good once the floor boss is defeated (the anvil room itself also shows on
+// the map). Returns true if a door was opened by this call.
+static bool syncAnvilDoors() {
+    if (s_floor.levelIndex == 6 || !s_floor.rooms[2][5].bossDefeated) return false;
+    bool opened = false;
+    for (int y = 0; y < GRID_SIZE; y++) {
+        for (int x = 0; x < GRID_SIZE; x++) {
+            RoomData& r = s_floor.rooms[y][x];
+            if (!r.exists || !(r.anvilWall || r.type == RoomType::anvil) || r.secretRevealed) continue;
+            r.secretRevealed = true;
+            opened = true;
+        }
+    }
+    return opened;
+}
 static void enemyInitRuntime(EnemySpawn& e, int idx);
 
 static void initFloorWeather() {
@@ -540,7 +558,7 @@ static bool isTileSolidSlow(const RoomData& r, int tx, int ty) {
     if (tutorialPillarAt(r, tx, ty)) return true;
     if (crateSolidAt(r, tx, ty)) return true;
     if (templatePillarAt(r, tx, ty)) return true;
-    if ((r.type == RoomType::puzzle || r.type == RoomType::secret) && (puzzleTileSolid(r, tx, ty) || puzzleBlockSolid(r, tx, ty))) return true;
+    if (puzzleTileSolid(r, tx, ty) || puzzleBlockSolid(r, tx, ty)) return true;
     return false;
 }
 
@@ -551,8 +569,7 @@ static void buildSolidMap(const RoomData& r) {
     for (int ty = 1; ty < h - 1; ty++) {
         for (int tx = 1; tx < w - 1; tx++) {
             bool solid = (r.isTestRoom && tx == TEST_DIVIDER_TX && (ty < 14 || ty > 18)) || bigPillarAt(r, tx, ty) ||
-                         tutorialPillarAt(r, tx, ty) || templatePillarAt(r, tx, ty) ||
-                         ((r.type == RoomType::puzzle || r.type == RoomType::secret) && puzzleTileSolid(r, tx, ty));
+                         tutorialPillarAt(r, tx, ty) || templatePillarAt(r, tx, ty) || puzzleTileSolid(r, tx, ty);
             if (solid) s_solidBits[ty][tx >> 3] |= (uint8_t)(1u << (tx & 7));
         }
     }
@@ -582,7 +599,7 @@ static bool isWallShadeTile(const RoomData& r, int tx, int ty) {
     }
     if (r.isTestRoom && tx == TEST_DIVIDER_TX && (ty < 14 || ty > 18)) return true;
     if (templatePillarAt(r, tx, ty)) return true;
-    return (r.type == RoomType::puzzle || r.type == RoomType::secret) && puzzleTileSolid(r, tx, ty);
+    return puzzleTileSolid(r, tx, ty);
 }
 
 static void buildRoomTilemap() {
@@ -637,9 +654,10 @@ static void buildRoomTilemap() {
         if (borderDoorOpen(r, 0, mid, gateOpen)) doorTile(0, mid);
         if (borderDoorOpen(r, lastX, mid, gateOpen)) doorTile(lastX, mid);
 
-        // Unrevealed secret walls show a crack hint (taller wall face when another wall tile is below)
+        // Unrevealed secret walls show a crack hint (taller wall face when another wall tile is below); the door of an anvil room is a reinforced block
         auto crack = [&](int tx, int ty) {
-            Gfx::g_renderer.setRoomTile(tx, ty, isWallShadeTile(r, tx, ty + 1) ? Gfx::RT_SECRET_CRACK_TALL : Gfx::RT_SECRET_CRACK);
+            if (r.anvilWall) Gfx::g_renderer.setRoomTile(tx, ty, Gfx::RT_REINFORCED);
+            else Gfx::g_renderer.setRoomTile(tx, ty, isWallShadeTile(r, tx, ty + 1) ? Gfx::RT_SECRET_CRACK_TALL : Gfx::RT_SECRET_CRACK);
         };
         if (r.secretN && !r.secretRevealed) crack(mid, 0);
         if (r.secretS && !r.secretRevealed) crack(mid, lastY);
@@ -652,7 +670,7 @@ static void buildRoomTilemap() {
     for (int ty = 1; ty < r.heightTiles - 1; ty++) {
         for (int tx = 1; tx < r.widthTiles - 1; tx++) {
             bool below = isWallShadeTile(r, tx, ty + 1);
-            if ((r.type == RoomType::puzzle || r.type == RoomType::secret) && puzzleTileSolid(r, tx, ty)) {
+            if (puzzleTileSolid(r, tx, ty)) {
                 Gfx::g_renderer.setRoomTile(tx, ty, below ? Gfx::RT_OBSTACLE_TALL : Gfx::RT_OBSTACLE);
             } else if (tutorialPillarAt(r, tx, ty) || templatePillarAt(r, tx, ty)) {
                 Gfx::g_renderer.setRoomTile(tx, ty, below ? Gfx::RT_PILLAR_TALL : Gfx::RT_PILLAR);
@@ -670,7 +688,7 @@ static GameHud::View makeHudView() {
     v.shopOpen = s_shopOpen;
     v.mapExpanded = s_mapExpanded;
     v.isTutorial = s_isTutorial;
-    v.cheatSkip = g_save.settings().cheatMode != CheatMode::off;
+    v.cheatSkip = !netActive() && g_save.settings().cheatMode != CheatMode::off;
     v.pauseCursor = s_pauseCursor;
     v.shopCursor = s_shopCursor;
     v.toast = s_toastMs > 0 ? s_toast : nullptr;
@@ -728,7 +746,7 @@ static void saveRoomEnemyPositions(RoomData& r) {
     }
 }
 
-static void bossOnEnterRoom(RoomData& r);
+static void bossOnEnterRoom(RoomData& r, bool firstVisit);
 static void bossOnNewFloor();
 static void weaponsResetState();
 
@@ -763,6 +781,8 @@ static void enterRoomPx(int gx, int gy, int spawnX, int spawnY) {
     s_player.xFx = toFx(spawnX);
     s_player.yFx = toFx(spawnY);
     s_doorCooldownMs = 350;
+    s_roomEntryGraceMs = ROOM_ENTRY_GRACE_MS;
+    s_player.invulnMs = (int16_t)std::max((int)s_player.invulnMs, ROOM_ENTRY_GRACE_MS);
     s_slashTimerMs = 0;
     s_player.attackCooldownMs = 200;
     for (auto& p : s_projs) p.active = false;
@@ -777,6 +797,7 @@ static void enterRoomPx(int gx, int gy, int spawnX, int spawnY) {
     for (auto& sp : s_spikes) sp = SpikeState{};
 
     RoomData& r = curRoom();
+    const bool firstVisit = !r.visited;
     r.visited = true;
     worldOnEnterRoom();
     initFireflies(r);
@@ -790,6 +811,8 @@ static void enterRoomPx(int gx, int gy, int spawnX, int spawnY) {
             }
         }
     }
+
+    syncAnvilDoors();
 
     // Reposition active summoned skeletons around player on room transition
     static constexpr int8_t kSkRoomOff[4][2] = { {-12, -8}, {12, -8}, {-12, 8}, {12, 8} };
@@ -809,6 +832,7 @@ static void enterRoomPx(int gx, int gy, int spawnX, int spawnY) {
                                         (r.type == RoomType::merchant && r.enemyCount > 0));
     if (spawnsEnemies) {
         bool hasAlive = false;
+        bool spawnedIn = false;
         for (int i = 0; i < r.enemyCount; i++) {
             EnemySpawn& e = r.enemies[i];
             if (!e.alive) continue;
@@ -819,7 +843,14 @@ static void enterRoomPx(int gx, int gy, int spawnX, int spawnY) {
             hasAlive = true;
             if (e.isBoss) g_save.discoverBoss(e.defId);
             else if (std::string_view(e.defId) != "tutorial_dummy") g_save.discoverEnemy(e.defId);
+            e.spawnInMs = 0;
+            const bool nyarBoss = e.isBoss && s_floor.levelIndex == 6; // Nyarlathotep has his own summon sequence, never a spawn-in
+            if (firstVisit && !nyarBoss && std::string_view(e.defId) != "tutorial_dummy") {
+                e.spawnInMs = e.isBoss ? BOSS_SPAWN_IN_MS : ENEMY_SPAWN_IN_MS;
+                spawnedIn = true;
+            }
         }
+        if (spawnedIn) g_audio.playSfx(SfxId::enemy_spawn);
         if (hasAlive) {
             r.doorsLocked = true;
         } else {
@@ -832,7 +863,7 @@ static void enterRoomPx(int gx, int gy, int spawnX, int spawnY) {
         g_audio.stopBossLaughLoop();
         g_audio.setMusicTrack(s_floor.levelIndex == 6 ? MusicTrack::darkcave : MusicTrack::normal);
     }
-    bossOnEnterRoom(r);
+    bossOnEnterRoom(r, firstVisit);
 
     // Level 7 hallway progress
     if (s_floor.levelIndex == 6 && gx == 0 && gy == 1) {
@@ -1050,9 +1081,10 @@ static void onPlayerZeroHp() {
 
 // fromBurn: the damage tick of a burn that started before the Titan Shroom; everything else is ignored while giant
 static void damagePlayer(int dmg, bool fromBurn = false) {
-    auto cm = g_save.settings().cheatMode;
+    // Cheats only exist in singleplayer
+    auto cm = netActive() ? CheatMode::off : g_save.settings().cheatMode;
     if (cm == CheatMode::immortal || cm == CheatMode::immortal_tester) return;
-    if (s_player.invulnMs > 0 || s_player.dodgeMs > 0 || s_runEnding || s_player.downed) return;
+    if (s_player.invulnMs > 0 || s_roomEntryGraceMs > 0 || s_player.dodgeMs > 0 || s_runEnding || s_player.downed) return;
     if (hasStatus(s_player, StatusId::giant) && !fromBurn) return;
 
     int coreIdx = hasArtifact(s_player, "everheart_core");
@@ -1117,7 +1149,7 @@ static void enemyInitRuntime(EnemySpawn& e, int idx);
 static bool bossUpdate(RoomData& r, EnemySpawn& e, int idx, int dtMs, int playerX, int playerY);
 // Defined in game_bosses.inc
 static void bossOnDeath(RoomData& r, EnemySpawn& e);
-static void bossOnEnterRoom(RoomData& r);
+static void bossOnEnterRoom(RoomData& r, bool firstVisit);
 static void bossOnNewFloor();
 static void bossFrameUpdate(RoomData& r, int dt);
 static void bossDrawEntity(const RoomData& r, const EnemySpawn& e, int ex, int ey);
@@ -1788,7 +1820,7 @@ void gameSceneUpdate() {
             if (g_input.touchInRect(rx, ry, rw, rh)) dropActiveItem();
         }
     }
-    if (g_save.settings().cheatMode != CheatMode::off) {
+    if (!netActive() && g_save.settings().cheatMode != CheatMode::off) {
         int rx, ry, rw, rh;
         GameHud::skipTouchRect(rx, ry, rw, rh);
         if (g_input.touchInRect(rx, ry, rw, rh)) {
@@ -2033,6 +2065,7 @@ void gameSceneUpdate() {
 
     if (s_player.attackCooldownMs > 0) s_player.attackCooldownMs -= DT_MS;
     if (s_player.invulnMs > 0) s_player.invulnMs -= DT_MS;
+    if (s_roomEntryGraceMs > 0) s_roomEntryGraceMs = std::max(0, s_roomEntryGraceMs - DT_MS);
     if (s_playerHitFlashMs > 0) s_playerHitFlashMs -= DT_MS;
     // Stamina: 1 pip (100) every 3s while not dodging
     if (s_player.dodgeMs <= 0 && s_player.stamina < s_player.maxStamina) {
@@ -2272,9 +2305,11 @@ void gameSceneRender() {
     GameHud::drawTopSprites(hudView);
     GameHud::drawSubIcons(hudView);
 
-    // Phaser only tints the player for wind slow (0x7dd3fc) and Sluggish (0x55ff88); the Giant scale is applied by the renderer
+    // Phaser only tints the player for burning (slight orange), wind slow (0x7dd3fc) and Sluggish (0x55ff88); the Giant scale is applied by the renderer
     uint32_t pTint = 0;
-    if (s_playerWindSlowMs > 0) {
+    if (hasStatus(s_player, StatusId::burning)) {
+        pTint = 0xffbe85;
+    } else if (s_playerWindSlowMs > 0) {
         pTint = 0x7dd3fc;
     } else if (hasStatus(s_player, StatusId::sluggish)) {
         pTint = 0x55ff88;

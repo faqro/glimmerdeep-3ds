@@ -94,6 +94,62 @@ void addLoot(RoomData& r, LootKind kind, int x, int y, const char* itemId, int a
     else std::snprintf(l.uid, sizeof(l.uid), "loot_%d_%d_%d", (int)r.gx, (int)r.gy, (int)r.lootCount - 1);
 }
 
+// 5x5 cell perfect maze inside the 9x9 interior (cells sit on odd tiles, walls on the even tiles between them); the wall tiles are
+// stored as the room's obstacle tiles in row-major order. Mirrors DungeonGenerator.generateMazeWalls (recursive backtracker).
+void generateMazeWalls(RoomData& room) {
+    constexpr int N = 5;
+    SeededRandom rng(deriveSeed(room.seed, 31337, 1));
+    bool visited[N * N] = {}, passageEast[N * N] = {}, passageSouth[N * N] = {};
+    static constexpr int SX[4] = { 0, 1, 0, -1 };
+    static constexpr int SY[4] = { -1, 0, 1, 0 };
+    const int start = rng.range(0, N * N - 1);
+    visited[start] = true;
+    int stack[N * N];
+    int sp = 0;
+    stack[sp++] = start;
+    while (sp > 0) {
+        const int cur = stack[sp - 1];
+        const int cx = cur % N, cy = cur / N;
+        int options[4];
+        int oc = 0;
+        for (int d = 0; d < 4; d++) {
+            const int nx = cx + SX[d], ny = cy + SY[d];
+            if (nx < 0 || nx >= N || ny < 0 || ny >= N || visited[ny * N + nx]) continue;
+            options[oc++] = d;
+        }
+        if (oc == 0) {
+            sp--;
+            continue;
+        }
+        const int d = options[rng.range(0, oc - 1)];
+        const int nx = cx + SX[d], ny = cy + SY[d];
+        if (d == 1) passageEast[cur] = true;
+        else if (d == 3) passageEast[ny * N + nx] = true;
+        else if (d == 2) passageSouth[cur] = true;
+        else passageSouth[ny * N + nx] = true;
+        visited[ny * N + nx] = true;
+        stack[sp++] = ny * N + nx;
+    }
+
+    PuzzleLayout& p = room.puzzle;
+    p.obstacleCount = 0;
+    auto wall = [&](int tx, int ty) {
+        if (p.obstacleCount < 32) p.obstacles[p.obstacleCount++] = { (int8_t)tx, (int8_t)ty };
+    };
+    for (int ty = 1; ty <= 9; ty++) {
+        for (int tx = 1; tx <= 9; tx++) {
+            const bool oddX = (tx & 1) == 1, oddY = (ty & 1) == 1;
+            if (oddX && oddY) continue;
+            if (!oddX && !oddY) wall(tx, ty);
+            else if (!oddX) {
+                if (!passageEast[((ty - 1) / 2) * N + (tx / 2 - 1)]) wall(tx, ty);
+            } else {
+                if (!passageSouth[(ty / 2 - 1) * N + (tx - 1) / 2]) wall(tx, ty);
+            }
+        }
+    }
+}
+
 void populateRoom(RoomData& room, const Data::BiomeDef& biome, int levelIndex, SeededRandom& floorRng) {
     SeededRandom rng(room.seed);
     room.templateId = (uint8_t)rng.range(0, 5);
@@ -147,6 +203,19 @@ void populateRoom(RoomData& room, const Data::BiomeDef& biome, int levelIndex, S
     if (room.type == RoomType::treasure) {
         room.cleared = true;
         addLoot(room, LootKind::chest, 88, 88, nullptr, 1);
+        return;
+    }
+
+    if (room.type == RoomType::maze) {
+        room.cleared = true;
+        generateMazeWalls(room);
+        addLoot(room, LootKind::chest, 88, 88, nullptr, 1);
+        return;
+    }
+
+    if (room.type == RoomType::anvil) {
+        room.cleared = true;
+        room.anvilUsed = false;
         return;
     }
 
@@ -489,6 +558,103 @@ void generateLevel7(FloorData& out, int levelIndex, uint32_t floorSeed, SeededRa
     }
 }
 
+// Maze rooms (floors 2-6) and the single anvil room (floors 3-6) are layered on top of the finished layout with their own RNG, so the
+// rest of the floor generates exactly as before. Mirrors DungeonGenerator.placeMazeAndAnvilRooms call for call.
+void placeMazeAndAnvilRooms(FloorData& out, int levelIndex, uint32_t floorSeed) {
+    SeededRandom rng(deriveSeed(floorSeed, 9001, 5));
+    auto isEnemyRoom = [](const RoomData& r) { return r.exists && (r.type == RoomType::combat || r.type == RoomType::hazard); };
+    auto hasSecretConnection = [](const RoomData& r) { return r.secretN || r.secretS || r.secretE || r.secretW; };
+
+    if (levelIndex >= 1 && levelIndex <= 5) {
+        for (int y = 0; y < GRID_SIZE; y++) {
+            for (int x = 0; x < GRID_SIZE; x++) {
+                RoomData& r = out.rooms[y][x];
+                if (isEnemyRoom(r) && rng.chance(0.04)) r.type = RoomType::maze;
+            }
+        }
+    }
+
+    if (levelIndex < 2 || levelIndex > 5 || !rng.chance(0.36)) return;
+
+    RoomData* candidates[36];
+    int candCount = 0;
+    for (int y = 0; y < GRID_SIZE; y++) {
+        for (int x = 0; x < GRID_SIZE; x++) {
+            RoomData& r = out.rooms[y][x];
+            if (isEnemyRoom(r) && !hasSecretConnection(r)) candidates[candCount++] = &r;
+        }
+    }
+    rng.shuffle(candidates, candCount);
+
+    // True when every other non-secret room is still reachable from the start without passing through `excluded`
+    auto connectedWithout = [&](const RoomData* excluded) {
+        bool seen[GRID_SIZE][GRID_SIZE] = {};
+        Cell queue[36];
+        int head = 0, tail = 0;
+        seen[2][0] = true;
+        queue[tail++] = { 0, 2 };
+        int visitedCount = 1, expected = 0;
+        for (int y = 0; y < GRID_SIZE; y++) {
+            for (int x = 0; x < GRID_SIZE; x++) {
+                const RoomData& r = out.rooms[y][x];
+                if (r.exists && r.type != RoomType::secret && &r != excluded) expected++;
+            }
+        }
+        while (head < tail) {
+            const Cell c = queue[head++];
+            RoomData& r = out.rooms[c.y][c.x];
+            for (int d = 0; d < 4; d++) {
+                if (!connRef(r, d)) continue;
+                const int nx = c.x + DX[d], ny = c.y + DY[d];
+                if (nx < 0 || nx >= GRID_SIZE || ny < 0 || ny >= GRID_SIZE) continue;
+                const RoomData& nr = out.rooms[ny][nx];
+                if (!nr.exists || &nr == excluded || nr.type == RoomType::secret || seen[ny][nx]) continue;
+                seen[ny][nx] = true;
+                visitedCount++;
+                queue[tail++] = { nx, ny };
+            }
+        }
+        return visitedCount == expected;
+    };
+
+    for (int i = 0; i < candCount; i++) {
+        RoomData& cand = *candidates[i];
+        if (!connectedWithout(&cand)) continue;
+        const int gx = cand.gx, gy = cand.gy;
+        struct ParentOpt { int nx, ny, dirToSecret, dirBack; };
+        const ParentOpt opts[4] = {
+            { gx, gy - 1, 1, 0 },
+            { gx, gy + 1, 0, 1 },
+            { gx + 1, gy, 3, 2 },
+            { gx - 1, gy, 2, 3 },
+        };
+        ParentOpt valid[4];
+        int vCount = 0;
+        for (const auto& p : opts) {
+            if (p.nx < 0 || p.nx >= GRID_SIZE || p.ny < 0 || p.ny >= GRID_SIZE) continue;
+            if ((p.nx == 0 && p.ny == 2) || (p.nx == 5 && p.ny == 2)) continue;
+            const RoomData& pr = out.rooms[p.ny][p.nx];
+            if (pr.exists && pr.type != RoomType::secret && !hasSecretConnection(pr)) valid[vCount++] = p;
+        }
+        if (vCount == 0) continue;
+        const ParentOpt chosen = valid[rng.range(0, vCount - 1)];
+        RoomData& parent = out.rooms[chosen.ny][chosen.nx];
+
+        for (int d = 0; d < 4; d++) {
+            if (!connRef(cand, d)) continue;
+            const int nx = gx + DX[d], ny = gy + DY[d];
+            if (nx >= 0 && nx < GRID_SIZE && ny >= 0 && ny < GRID_SIZE && out.rooms[ny][nx].exists) connRef(out.rooms[ny][nx], OPP[d]) = false;
+        }
+        cand.connN = cand.connS = cand.connE = cand.connW = false;
+
+        cand.type = RoomType::anvil;
+        secretRef(parent, chosen.dirToSecret) = true;
+        parent.anvilWall = true;
+        connRef(cand, chosen.dirBack) = true;
+        return;
+    }
+}
+
 } // namespace
 
 void generateFloor(FloorData& out, int levelIndex, uint32_t floorSeed, int playerCount) {
@@ -676,6 +842,8 @@ void generateFloor(FloorData& out, int levelIndex, uint32_t floorSeed, int playe
     for (int i = 0; i < normCount; i++) {
         normalRooms[i]->type = i < combinedCount ? combined[i] : RoomType::combat;
     }
+
+    placeMazeAndAnvilRooms(out, levelIndex, floorSeed);
 
     for (int y = 0; y < GRID_SIZE; y++) {
         for (int x = 0; x < GRID_SIZE; x++) {

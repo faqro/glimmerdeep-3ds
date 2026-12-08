@@ -56,6 +56,7 @@ enum RoomTile : uint16_t {
     RT_BOSS_GATE_TALL = 108,
     RT_FLOOR_DARK_VEIN = 112, // Level 7 void-vein floors
     RT_FLOOR_LIGHT_VEIN = 116,
+    RT_REINFORCED = 120,      // gray reinforced block: the sealed door of an anvil room
 };
 
 class Renderer {
@@ -113,6 +114,12 @@ public:
     void drawTopBubble(int x, int y, int scale256);
     void drawTopIceCube(int x, int y, bool boss, bool cracked);
     void drawTopWardRing(int x, int y);
+    // Dark first-visit summoning circle on the floor: 2:1 ellipse of the given x radius (px) with a violet rim and inner ring; fade256 0..256.
+    void drawTopSummonCircle(int x, int y, float radius, int fade256);
+    // Floor effects of the boss entrances (flat colour, depth < 6000: under the actors). Ellipses are given by their full width / height in px.
+    void drawTopFloorEllipse(float x, float y, float w, float h, uint32_t rgb24, int alpha, int depth = 5500);
+    void drawTopFloorRing(float x, float y, float w, float h, float thick, uint32_t rgb24, int alpha, int depth = 5500);
+    void drawTopFloorLine(float x0, float y0, float x1, float y1, float thick, uint32_t rgb24, int alpha, int depth = 5500);
     void drawTopSlashCircle(int x, int y, int scale256, uint8_t pal = 0, bool large32 = false, uint32_t tint24 = 0);
     void drawTopReticle(int x, int y);
     // Phaser spawnParticles sprite: particle_star (5x5) / particle_spark (3x3) in an exact 0xRRGGBB colour.
@@ -123,14 +130,18 @@ public:
     void clearTint() { tintRgb_ = 0; }
     void setPlayerTintRgb(uint32_t rgb24) { playerTintRgb_ = rgb24; } // used by drawTopPlayer (0 = none)
     // Enemy/skeleton sprite with Phaser-style scale (256 = 1x), tint and white FILL hit flash.
-    void drawTopEnemyFx(int x, int y, int spriteIdx, int frame, bool flipX, uint32_t tintRgb24, int scale256, bool hitFlashFill = false);
-    // Boss (32x32): white FILL flash, multiplicative tint, scale (256 = 1x, up to 512 = 2x / 64px).
-    void drawTopBossFx(int x, int y, int spriteIdx, int frame, bool flipX, bool hitFlashFill = false, uint32_t tintRgb24 = 0, int scale256 = 256);
+    void drawTopEnemyFx(int x, int y, int spriteIdx, int frame, bool flipX, uint32_t tintRgb24, int scale256, bool hitFlashFill = false, int alpha = 255);
+    // Boss (32x32): white FILL flash, multiplicative tint, scale (256 = 1x, up to 512 = 2x / 64px). scaleY256 0 = same as scale256.
+    // cropTop256 < 256 shows only that top fraction of the sprite (rows rounded up); sinkCrop then drops it so the visible bottom edge stays
+    // where the full sprite's bottom would be (the boss rising out of a pool).
+    void drawTopBossFx(int x, int y, int spriteIdx, int frame, bool flipX, bool hitFlashFill = false, uint32_t tintRgb24 = 0, int scale256 = 256, int alpha = 255,
+                       int cropTop256 = 256, bool sinkCrop = false, int scaleY256 = 0);
     // Additive soft glow (Phaser glow_soft: 64px radial gradient, ADD blend) at Phaser scale s -> scale256 = 512*s, alpha 0..255 (Phaser setAlpha x 255).
     // depth is Phaser depth x 1000; glows below 6000 sit on the floor (behind walls), the rest above everything but the HUD.
     void drawTopGlow(int x, int y, int scale256, uint32_t tintRgb24, int alpha = 255, int depth = 15000);
     // Flat coloured rectangle centred on (x, y), optionally rotated (brads) / additive: rain, wind streaks, sconces.
-    void drawTopSolid(int x, int y, float w, float h, uint32_t rgb24, int alpha, int depth, int16_t angle = 0, bool additive = false);
+    // `prio` overrides the layer (0..3, see wallPrio) so an effect attached to an actor can walk behind walls with it; -1 = from depth.
+    void drawTopSolid(float x, float y, float w, float h, uint32_t rgb24, int alpha, int depth, int16_t angle = 0, bool additive = false, int prio = -1);
     // Rain splash ring, t256 = 0..255 over its life (4 pre-drawn ellipse sizes), same tint / alpha rules as above.
     void drawTopRainSplash(int x, int y, int t256, uint32_t rgb24, int alpha);
     // particle_star / particle_spark with alpha, scale (256 = 1x) and optional additive blending (fireflies, embers).
@@ -144,6 +155,7 @@ public:
         uint32_t tint = 0;
         int originX = 128, originY = 128;
         int depth = -1; // Phaser depth x 1000 (sprites are sorted by it; -1 = per-call default)
+        int alpha = 255; // 0..255, ignored by `blend` (fixed 50%)
     };
     void drawTopItemEx(int x, int y, int itemIconIdx, const SpriteFx& fx);
     void drawTopProjEx(int x, int y, int projIdx, const SpriteFx& fx);
@@ -196,12 +208,12 @@ private:
     bool roomDirty_ = true;
 
     uint8_t roomTiles_[ROOM_MAX * ROOM_MAX];
-    uint16_t roomPal_[16];
+    uint16_t roomPal_[21];
 
     C3D_RenderTarget* topTarget_ = nullptr;
     C3D_RenderTarget* botTarget_ = nullptr;
     C3D_Tex atlas_{}, atlasWhite_{}, roomTex_{}, splashTex_{}, glowTex_{};
-    // Skins and pets of the other co-op players (romfs:/gfx/skins.dat): 512x256, skin sheets of 96x24 five per row from y 0, pet sheets of 48x16 ten per row from y 168
+    // Skins and pets of the other co-op players (romfs:/gfx/skins.dat): 512x512, skin sheets of 96x24 five per row from y 0 (up to y 240 = 10 rows, 50 skins), pet sheets of 48x16 ten per row from y 240
     C3D_Tex skinTex_{}, skinWhite_{};
     bool skinsLoaded_ = false;
     uint8_t sheet_ = 0; // set around an emit call to draw from the skin / pet sheet
