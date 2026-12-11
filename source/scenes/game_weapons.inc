@@ -408,6 +408,7 @@ ITCM_CODE void updatePlayerProjectile(Projectile& pr, RoomData& r) {
                     int by = toInt(pr.yFx) - (((pr.vyFx >> 6) * 4) / sp);
                     pr.active = false;
                     wSpawnStarShards(bx, by, -1);
+                    if (!pr.visualOnly) tryOpenAdjacentSecretWall(bx, by);
                     return;
                 }
                 wProjSolidEffects(pr, r, prevX, prevY);

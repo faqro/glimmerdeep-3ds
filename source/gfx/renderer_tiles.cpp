@@ -180,8 +180,8 @@ int Renderer::roomSlot(uint8_t rt, bool& wall) const {
         case RT_DOOR_OPEN_S: return S_ARROW_S;
         case RT_DOOR_OPEN_W: return S_ARROW_W;
         case RT_DOOR_OPEN_E: return S_ARROW_E;
-        case RT_DOOR_LOCKED_H: return S_GATE_H;
-        case RT_DOOR_LOCKED_V: return S_GATE_V;
+        case RT_DOOR_LOCKED_H: wall = true; return S_GATE_H;
+        case RT_DOOR_LOCKED_V: wall = true; return S_GATE_V;
         default: return -1;
     }
 }

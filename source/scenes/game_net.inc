@@ -483,6 +483,7 @@ static bool netPutEnemyStatus(NJson& o, const EnemySpawn& e) {
     put("windSlowMs", e.windSlowMs);
     put("frozenMs", e.frozenMs);
     put("bubbledMs", e.bubbledMs);
+    put("timeFrozenMs", e.timeFrozenMs);
     return any;
 }
 
@@ -500,6 +501,7 @@ static void netApplyEnemyStatus(EnemySpawn& e, const NJson& s) {
     extend("frozenMs", e.frozenMs);
     if (e.frozenMs > frozenBefore) e.iceHits = 0;
     extend("bubbledMs", e.bubbledMs);
+    extend("timeFrozenMs", e.timeFrozenMs);
 }
 
 // A non-simulating peer moved / afflicted an enemy with an item (gravity jar, hourglass, swap orb, whip): the room's simulator applies it
@@ -977,6 +979,7 @@ static int netUpdateFollowerEnemies(RoomData& r, int dt) {
             e.bubbledMs = (int16_t)std::max(0, e.bubbledMs - dt);
             if (e.bubbledMs <= 0) enemyPopBubble(e);
         }
+        if (e.timeFrozenMs > 0) e.timeFrozenMs = (int16_t)std::max(0, e.timeFrozenMs - dt);
         if (!s_netTgtValid[i]) {
             s_netTgtX[i] = toInt(e.xFx);
             s_netTgtY[i] = toInt(e.yFx);
@@ -1006,7 +1009,7 @@ static int netUpdateFollowerEnemies(RoomData& r, int dt) {
         e.x = (int16_t)toInt(e.xFx);
         e.y = (int16_t)toInt(e.yFx);
         const auto* def = Data::findEnemy(e.defId);
-        if (!def || e.isBoss || s_player.downed || e.frozenMs > 0 || e.bubbledMs > 0 || std::string_view(e.defId) == "tutorial_dummy") continue;
+        if (!def || e.isBoss || s_player.downed || e.frozenMs > 0 || e.bubbledMs > 0 || e.timeFrozenMs > 0 || std::string_view(e.defId) == "tutorial_dummy") continue;
         if (iDistSq(e.x - px, e.y - py) < 12 * 12 && s_netContactCdMs <= 0 && !hasStatus(s_player, StatusId::giant)) {
             s_netContactCdMs = 400;
             damagePlayer(enemyDamageOf(*def));
@@ -1030,7 +1033,7 @@ static void netUpdateSyncedProjectile(Projectile& pr, int dt) {
     if (iDistSq(toInt(s_player.xFx) - px, toInt(s_player.yFx) - py) < 10 * 10) {
         if (pr.burns) enemyAddPlayerStatus(Data::StatusEffectId::burning, 3000);
         pr.active = false;
-        damagePlayer(pr.damage);
+        damagePlayer(pr.damage, false, true);
     }
 }
 
@@ -2120,6 +2123,17 @@ static void netReplayRemoteAttack(const NJson& ev, const std::string& peer) {
     const std::string_view wid(w->id);
     const uint32_t color = wColor24(w->color15);
 
+    if (st == WStyle::lance_charge) {
+        g_audio.playSfx(SfxId::stab);
+        g_audio.playSfx(SfxId::dodge);
+        spawnBurst(x, y, 0xc4a1ff, 8);
+        SlashFx f;
+        f.angle = ang;
+        f.timerMs = 240;
+        f.lance = true;
+        netAddRemoteSlash(f, x, y, ev.get("peerId").asString(peer));
+        return;
+    }
     if (st == WStyle::flamethrower) {
         const int reach = wRayReach(r, x, y, c, s, w->range, 4);
         for (int i = 0; i < 5; i++) {

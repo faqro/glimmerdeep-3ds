@@ -31,7 +31,7 @@ const stamp = () => ((Date.now() - t0) / 1000).toFixed(1).padStart(6)
 const out = (...a) => console.log(`[${stamp()}] `, ...a)
 
 const baseConfig = {
-  appId: 'glimmerdeep-roguelike-v1',
+  appId: 'glimmerdeep-roguelike-v2',
   trickleIce: false,
   rtcPolyfill: RTCPeerConnection,
   rtcConfig: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] },

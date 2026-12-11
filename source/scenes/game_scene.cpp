@@ -144,6 +144,15 @@ static CometTrailNode s_cometNodes[MAX_COMET_NODES];
 static int s_cometTrailActiveMs = 0;
 static int s_cometTrailAccumMs = 0;
 
+// Umbral Lance charge (replaces the dash while the lance is held)
+static int s_lanceMs = 0;
+static int16_t s_lanceAngle = 0;
+static int s_lanceStabMs = 0;
+static uint16_t s_lanceHitMask = 0, s_lanceImpaleMask = 0;
+static constexpr int LANCE_TRAIL_LEN = 7;
+static int16_t s_lanceTrailX[LANCE_TRAIL_LEN], s_lanceTrailY[LANCE_TRAIL_LEN];
+static int s_lanceTrailCount = 0;
+
 static constexpr int MAX_SKELETONS = 4;
 static SummonedSkeleton s_skeletons[MAX_SKELETONS];
 
@@ -254,6 +263,8 @@ static int s_chaosRingX = 0, s_chaosRingY = 0, s_chaosRingStartR = 8, s_chaosRin
 static int s_grappleLineMs = 0;
 static int s_grappleX1 = 0, s_grappleY1 = 0, s_grappleX2 = 0, s_grappleY2 = 0;
 static int s_grapplePullMs = 0;
+static uint32_t s_grapplePathHit = 0; // enemies already struck by this grapple's flight (bit per room enemy)
+static int s_grappleDurMs = 110; // pull time = distance / 1000 px/s, so the hook always travels at a constant speed
 static int s_grappleStartX = 0, s_grappleStartY = 0, s_grappleDestX = 0, s_grappleDestY = 0;
 static int s_grappleTargetIdx = -1;
 static bool s_grappleWallHit = false;
@@ -794,6 +805,9 @@ static void enterRoomPx(int gx, int gy, int spawnX, int spawnY) {
     for (auto& cn : s_cometNodes) cn.active = false;
     s_cometTrailActiveMs = 0;
     s_cometTrailAccumMs = 0;
+    s_lanceMs = 0;
+    s_lanceTrailCount = 0;
+    s_lanceHitMask = s_lanceImpaleMask = 0;
     for (auto& sp : s_spikes) sp = SpikeState{};
 
     RoomData& r = curRoom();
@@ -1080,11 +1094,11 @@ static void onPlayerZeroHp() {
 }
 
 // fromBurn: the damage tick of a burn that started before the Titan Shroom; everything else is ignored while giant
-static void damagePlayer(int dmg, bool fromBurn = false) {
+static void damagePlayer(int dmg, bool fromBurn = false, bool fromProjectile = false) {
     // Cheats only exist in singleplayer
     auto cm = netActive() ? CheatMode::off : g_save.settings().cheatMode;
     if (cm == CheatMode::immortal || cm == CheatMode::immortal_tester) return;
-    if (s_player.invulnMs > 0 || s_roomEntryGraceMs > 0 || s_player.dodgeMs > 0 || s_runEnding || s_player.downed) return;
+    if (s_player.invulnMs > 0 || s_roomEntryGraceMs > 0 || (s_player.dodgeMs > 0 && !(fromProjectile && s_lanceMs > 0)) || s_runEnding || s_player.downed) return;
     if (hasStatus(s_player, StatusId::giant) && !fromBurn) return;
 
     int coreIdx = hasArtifact(s_player, "everheart_core");
@@ -1145,6 +1159,7 @@ static void dropActiveItem() {
 // Defined in game_enemies.inc: knockAng in brads (-1 = none); melee pops bubbles / cracks ice first
 static void damageEnemy(RoomData& r, EnemySpawn& e, int dmgQ4, int16_t knockAng = -1, bool melee = false);
 static void enemyShove(const RoomData& r, EnemySpawn& e, int nx, int ny);
+static bool enemyBoxFree(const RoomData& r, fx32 cx, fx32 cy);
 static void enemyInitRuntime(EnemySpawn& e, int idx);
 static bool bossUpdate(RoomData& r, EnemySpawn& e, int idx, int dtMs, int playerX, int playerY);
 // Defined in game_bosses.inc
@@ -1218,6 +1233,145 @@ namespace { void spawnFireParticles(int x, int y, int count); } // game_weapons.
 #include "game_items.inc"
 #include "game_weapons.inc"
 
+// --- Umbral Lance -------------------------------------------------------------------------------
+static void endLanceCharge(bool grantInvuln) {
+    if (grantInvuln) s_player.invulnMs = std::max<int16_t>(s_player.invulnMs, 250); // a quarter second of grace after the charge
+    s_lanceMs = 0;
+    s_lanceTrailCount = 0;
+    s_lanceHitMask = s_lanceImpaleMask = 0;
+}
+
+static bool tryLanceCharge(int16_t ang) {
+    if (s_player.attackCooldownMs > 0 || s_player.dodgeMs > 0 || s_player.downed) return false;
+    const int slotIdx = s_player.activeSlot;
+    const auto& slot = s_player.inventory[slotIdx];
+    if (slot.empty() || std::string_view(slot.id) != "umbral_lance") return false;
+    const auto* w = Data::findWeapon("umbral_lance");
+    if (!w) return false;
+    if (s_player.stamina < w->staminaCost * 100) {
+        showToast("NOT ENOUGH STAMINA!");
+        return false;
+    }
+    s_player.stamina -= (int16_t)(w->staminaCost * 100);
+    const int chargeMs = 240;
+    s_player.aimAngle = ang;
+    s_lanceAngle = ang;
+    s_lanceMs = chargeMs;
+    s_lanceHitMask = s_lanceImpaleMask = 0;
+    s_lanceStabMs = 0;
+    s_lanceTrailCount = 0;
+    s_player.dodgeMs = chargeMs;
+    int32_t spd = applyDodgeDistance(s_player, 400); // the charge is a dash, so dash-distance buffs apply
+    s_player.dodgeVxFx = (fxCos(ang) * spd) / 60;
+    s_player.dodgeVyFx = (fxSin(ang) * spd) / 60;
+    s_player.attackCooldownMs = (int16_t)(w->cooldownMs + chargeMs); // the 0.5s cooldown starts when the charge ends
+    if (fxCos(ang) != 0) s_player.flipX = fxCos(ang) < 0;
+    g_audio.playSfx(SfxId::stab);
+    g_audio.playSfx(SfxId::dodge);
+    spawnBurst(toInt(s_player.xFx), toInt(s_player.yFx), 0xc4a1ff, 8);
+    int cometIdx = hasArtifact(s_player, "tiny_comet");
+    if (cometIdx >= 0) {
+        consumeUse(s_player, cometIdx, 1);
+        s_cometTrailActiveMs = chargeMs;
+        s_cometTrailAccumMs = 20;
+        netBroadcastItemFx("tiny_comet");
+        redrawSubScreen();
+    }
+    triggerShake(260, 2);
+    wConsumeUse(slotIdx);
+    return true;
+}
+
+static void updateLanceCharge(RoomData& r, int dt) {
+    s_lanceMs = std::max(0, s_lanceMs - dt);
+    const auto* w = Data::findWeapon("umbral_lance");
+    if (!w) return;
+    const int16_t a = s_lanceAngle;
+    const fx32 c = fxCos(a), s = fxSin(a);
+    const int px = toInt(s_player.xFx), py = toInt(s_player.yFx);
+    const int tipU = 34; // enemies speared head-on ride on the lance tip
+    const int minX = r.isTestRoom ? 21 * TILE_SIZE + 8 : 22;
+    const int maxX = std::max(minX, r.widthTiles * TILE_SIZE - 22), maxY = std::max(22, r.heightTiles * TILE_SIZE - 22);
+
+    for (int i = 0; i < r.enemyCount; i++) {
+        auto& e = r.enemies[i];
+        if (!e.alive || (s_lanceHitMask & (1u << i))) continue;
+        const int dx = e.x - px, dy = e.y - py;
+        const int u = (dx * c + dy * s) >> FX_SHIFT;
+        const int v = (-dx * s + dy * c) >> FX_SHIFT;
+        const int av = v < 0 ? -v : v;
+        if (u >= 2 && u <= 44 && av <= (e.isBoss ? 14 : 8)) {
+            // Directly in front: skewered. Regular enemies are carried on the tip and keep being stabbed; bosses just take the hit
+            s_lanceHitMask |= (uint16_t)(1u << i);
+            spawnBurst(e.x, e.y, 0xc4a1ff, 6);
+            wDamage(r, e, w->damageQ4, ((int)a) & 0x7FFF, true);
+            if (!e.isBoss && e.alive) s_lanceImpaleMask |= (uint16_t)(1u << i);
+            triggerShake(100, 2);
+        } else if (u >= -4 && u <= 46 && av <= (e.isBoss ? 30 : 24)) {
+            // Slightly off to one side: thrown out in that direction
+            s_lanceHitMask |= (uint16_t)(1u << i);
+            spawnBurst(e.x, e.y, 0xc4a1ff, 4);
+            const int16_t sideA = (int16_t)(a + (v > 0 ? 4096 : -4096));
+            wDamage(r, e, 4, ((int)sideA) & 0x7FFF, true);
+            if (e.alive && !e.isBoss) {
+                const int nx = clampInt(e.x + toInt(fxCos(sideA) * 12), minX, maxX);
+                const int ny = clampInt(e.y + toInt(fxSin(sideA) * 12), 22, maxY);
+                if (enemyBoxFree(r, toFx(nx), toFx(ny))) {
+                    e.xFx = toFx(nx); e.x = (int16_t)nx;
+                    e.yFx = toFx(ny); e.y = (int16_t)ny;
+                }
+            }
+            triggerShake(70, 1);
+        }
+    }
+    bossHitNyarArm(r, px + toInt(c * 12), py + toInt(s * 12), 18, w->damageQ4);
+
+    // The lance smashes any crate its head runs into
+    bool smashed = false;
+    wForEachCrate(r, [&](int i, int cx, int cy) {
+        const int cu = ((cx - px) * c + (cy - py) * s) >> FX_SHIFT;
+        const int cv = (-(cx - px) * s + (cy - py) * c) >> FX_SHIFT;
+        if (cu >= 0 && cu <= 48 && (cv < 0 ? -cv : cv) <= 12) {
+            wSmashCrate(r, i, cx, cy);
+            smashed = true;
+        }
+        return false;
+    });
+    if (smashed) buildRoomTilemap();
+
+    // Carry the impaled enemies along with the tip and stab them repeatedly
+    s_lanceStabMs += dt;
+    const bool stab = s_lanceStabMs >= 70;
+    if (stab) s_lanceStabMs -= 70;
+    for (int i = 0; i < r.enemyCount; i++) {
+        if (!(s_lanceImpaleMask & (1u << i))) continue;
+        auto& e = r.enemies[i];
+        if (!e.alive) { s_lanceImpaleMask &= (uint16_t)~(1u << i); continue; }
+        const int cx = clampInt(px + toInt(c * tipU), minX, maxX);
+        const int cy = clampInt(py + toInt(s * tipU), 22, maxY);
+        if (enemyBoxFree(r, toFx(cx), toFx(cy))) {
+            e.xFx = toFx(cx); e.x = (int16_t)cx;
+            e.yFx = toFx(cy); e.y = (int16_t)cy;
+            netEnemyMove(r, e, cx, cy);
+        }
+        e.velXQ = e.velYQ = 0;
+        if (stab) {
+            spawnBurst(e.x, e.y, 0xd8bfff, 2);
+            wDamage(r, e, 4, -1, false);
+            if (!e.alive) s_lanceImpaleMask &= (uint16_t)~(1u << i);
+        }
+    }
+
+    if (s_lanceTrailCount == LANCE_TRAIL_LEN) {
+        for (int i = 1; i < LANCE_TRAIL_LEN; i++) { s_lanceTrailX[i - 1] = s_lanceTrailX[i]; s_lanceTrailY[i - 1] = s_lanceTrailY[i]; }
+        s_lanceTrailCount--;
+    }
+    s_lanceTrailX[s_lanceTrailCount] = (int16_t)px;
+    s_lanceTrailY[s_lanceTrailCount] = (int16_t)py;
+    s_lanceTrailCount++;
+    if (s_lanceMs <= 0) endLanceCharge(true);
+}
+
 static void firePlayerAttackImpl() {
     auto& slot = s_player.inventory[s_player.activeSlot];
     if (s_player.attackCooldownMs > 0 || s_player.dodgeMs > 0) return;
@@ -1246,6 +1400,10 @@ static void firePlayerAttackImpl() {
     if (slot.category != ItemCategory::weapon) return;
     const auto* w = Data::findWeapon(slot.id);
     if (!w) return;
+    if (w->style == WStyle::lance_charge) {
+        tryLanceCharge(s_player.aimAngle);
+        return;
+    }
     if (s_player.dodgeMs > 0) return;
     fireEquippedWeapon(s_player.activeSlot, *w, r);
 }
@@ -1300,14 +1458,49 @@ struct SlashFx {
     int timerMs = 0;
     int16_t angle = 0;
     int range = 0;
-    bool is360 = false, whip = false, thrust = false, axe = false;
+    bool is360 = false, whip = false, thrust = false, axe = false, lance = false;
     const char* icon = nullptr;
     uint32_t color = 0xffffff;
     int thrustSpr = 0;
 };
 
+// The lance as Phaser draws it: speed streaks, tapered shaft, collar and a needle-sharp head with a tip glint (afterimages are optional)
+static void renderLanceShape(int sx, int sy, int16_t angle, const int16_t* trX, const int16_t* trY, int trN, int camX, int camY) {
+    const float cs = (float)fxCos(angle) / FX_ONE, sn = (float)fxSin(angle) / FX_ONE;
+    const int D = 12000;
+    // A rect spanning u0..u1 along the lance with width w, centred v off the axis
+    auto bar = [&](float ox, float oy, float u0, float u1, float v, float w, uint32_t col, int a) {
+        const float um = (u0 + u1) * 0.5f;
+        Gfx::g_renderer.drawTopSolid(ox + cs * um - sn * v, oy + sn * um + cs * v, u1 - u0, w, col, a, D, angle);
+    };
+    for (float v : { -7.0f, -3.5f, 0.0f, 3.5f, 7.0f }) {
+        const float len = 26.0f - std::fabs(v);
+        bar((float)sx, (float)sy, -8.0f - len, -8.0f, v, 1.4f, 0xb48cff, (int)((0.5f - std::fabs(v) * 0.03f) * 255.0f));
+    }
+    for (int i = 0; i < trN; i++) {
+        const float k = (float)(i + 1) / (float)trN;
+        const float ox = (float)(trX[i] - camX), oy = (float)(trY[i] - camY);
+        bar(ox, oy, 26.0f, 44.0f, 0.0f, 3.2f, 0x8b5cf6, (int)(0.18f * k * 255.0f));
+    }
+    bar((float)sx, (float)sy, -6.0f, 24.0f, 0.0f, 3.0f, 0x4c1d95, 255);
+    bar((float)sx, (float)sy, -6.0f, 24.0f, -0.8f, 1.0f, 0x8b5cf6, 230);
+    bar((float)sx, (float)sy, 22.0f, 27.0f, 0.0f, 7.2f, 0xc4a1ff, 255);
+    // Needle head: slices that taper to a point
+    for (int i = 0; i < 7; i++) {
+        const float u0 = 27.0f + i * 3.0f, u1 = u0 + 3.0f;
+        const float wMid = 6.8f * (1.0f - (u0 + 1.5f - 27.0f) / 21.0f);
+        bar((float)sx, (float)sy, u0, u1, 0.0f, wMid, 0xd8bfff, 255);
+    }
+    bar((float)sx, (float)sy, 27.0f, 46.0f, 0.0f, 0.9f, 0x8b5cf6, 140);
+    bar((float)sx, (float)sy, 44.0f, 48.0f, 0.0f, 2.4f, 0xffffff, 235);
+}
+
 static void renderSlashFx(const SlashFx& f, int sx, int sy) {
     if (f.timerMs <= 0) return;
+    if (f.lance) {
+        renderLanceShape(sx, sy, f.angle, nullptr, nullptr, 0, 0, 0);
+        return;
+    }
     if (f.axe) {
         // Obsidian Axe: slams forward 8px -> 24px over first 110ms, then impact ring at 24px
         int elapsed = 220 - f.timerMs;
@@ -1563,7 +1756,11 @@ static void updatePlayerMotion(RoomData& r) {
     const int32_t dirX = ax;
     const int32_t dirY = ay;
 
-    if (wantDodge && s_player.dodgeMs <= 0 && s_player.stamina >= 100) {
+    const bool lanceHeld = !s_player.inventory[s_player.activeSlot].empty() && std::string_view(s_player.inventory[s_player.activeSlot].id) == "umbral_lance";
+    if (wantDodge && lanceHeld) {
+        // The lance replaces the dash: the dash button charges with it
+        if (tryLanceCharge(s_player.aimAngle)) netBroadcastAttack();
+    } else if (wantDodge && s_player.dodgeMs <= 0 && s_player.stamina >= 100) {
         s_player.stamina -= 100;
         s_player.dodgeMs = 200;
         int32_t ddx = dirX, ddy = dirY;
@@ -1589,6 +1786,10 @@ static void updatePlayerMotion(RoomData& r) {
     fx32 vx = 0, vy = 0;
     if (s_player.dodgeMs > 0) {
         s_player.dodgeMs -= FRAME_MS;
+        if (s_lanceMs > 0) {
+            updateLanceCharge(r, DT_MS);
+            if (s_player.dodgeMs <= 0 && s_lanceMs > 0) endLanceCharge(true);
+        }
         vx = s_player.dodgeVxFx;
         vy = s_player.dodgeVyFx;
         s_player.animFrame = 4;
@@ -1610,6 +1811,7 @@ static void updatePlayerMotion(RoomData& r) {
             }
         }
     } else {
+        if (s_lanceMs > 0) endLanceCharge(true);
         s_cometTrailActiveMs = 0;
         int32_t spd100 = 9600; // 96 px/s
         if (s_floor.modifier == Data::LevelModifierId::enchanted_floors) spd100 = (spd100 * 115) / 100;
@@ -1912,16 +2114,43 @@ void gameSceneUpdate() {
     if (s_grappleLineMs > 0) s_grappleLineMs -= DT_MS;
     if (s_grapplePullMs > 0) {
         s_grapplePullMs -= DT_MS;
-        int t = (s_grapplePullMs > 0) ? (110 - s_grapplePullMs) : 110;
-        // Quad.easeOut: 1 - (1 - u)^2
-        int u = (t * 256) / 110;
-        int inv = 256 - u;
-        int ease = 256 - (inv * inv) / 256;
+        int t = (s_grapplePullMs > 0) ? (s_grappleDurMs - s_grapplePullMs) : s_grappleDurMs;
+        // Linear: constant pull speed
+        int ease = (t * 256) / s_grappleDurMs;
         s_player.xFx = toFx(s_grappleStartX + ((s_grappleDestX - s_grappleStartX) * ease) / 256);
         s_player.yFx = toFx(s_grappleStartY + ((s_grappleDestY - s_grappleStartY) * ease) / 256);
+        if (s_grappleTargetIdx < 0) { // flying along a line: enemies are hit, and flash, as the player passes through them
+            RoomData& pr0 = curRoom();
+            for (int i = 0; i < pr0.enemyCount; i++) {
+                if (!pr0.enemies[i].alive || ((s_grapplePathHit >> i) & 1u)) continue;
+                const int rad = pr0.enemies[i].isBoss ? 18 : 14;
+                if (iDistSq(pr0.enemies[i].x - toInt(s_player.xFx), pr0.enemies[i].y - toInt(s_player.yFx)) <= rad * rad) {
+                    s_grapplePathHit |= 1u << i;
+                    damageEnemy(pr0, pr0.enemies[i], 8, s_grappleAng); // 2.0 dmg
+                }
+            }
+        }
         if (s_grapplePullMs <= 0) {
             s_grapplePullMs = 0;
             RoomData& rm = curRoom();
+            // Launched along a line (no enemy target): every enemy on or near that line is hit once
+            uint32_t pathHit = s_grapplePathHit;
+            if (s_grappleTargetIdx < 0) {
+                const int sdx = s_grappleDestX - s_grappleStartX, sdy = s_grappleDestY - s_grappleStartY;
+                const int segSq = sdx * sdx + sdy * sdy;
+                for (int i = 0; i < rm.enemyCount; i++) {
+                    if (!rm.enemies[i].alive || ((pathHit >> i) & 1u)) continue;
+                    const int num = (rm.enemies[i].x - s_grappleStartX) * sdx + (rm.enemies[i].y - s_grappleStartY) * sdy;
+                    int cx = s_grappleStartX, cy = s_grappleStartY;
+                    if (segSq > 0 && num >= segSq) { cx = s_grappleDestX; cy = s_grappleDestY; }
+                    else if (segSq > 0 && num > 0) { cx += (int)(((int64_t)sdx * num) / segSq); cy += (int)(((int64_t)sdy * num) / segSq); }
+                    const int rad = rm.enemies[i].isBoss ? 18 : 14;
+                    if (iDistSq(rm.enemies[i].x - cx, rm.enemies[i].y - cy) <= rad * rad) {
+                        pathHit |= 1u << i;
+                        damageEnemy(rm, rm.enemies[i], 8, s_grappleAng); // 2.0 dmg
+                    }
+                }
+            }
             if (s_grappleTargetIdx >= 0 && s_grappleTargetIdx < rm.enemyCount && rm.enemies[s_grappleTargetIdx].alive) {
                 g_audio.playSfx(SfxId::heavy_slam);
                 auto& be = rm.enemies[s_grappleTargetIdx];
@@ -1938,7 +2167,7 @@ void gameSceneUpdate() {
             } else if (s_grappleTargetIdx < 0 && s_grappleWallHit) {
                 bool slammedAny = false;
                 for (int i = 0; i < rm.enemyCount; i++) {
-                    if (!rm.enemies[i].alive) continue;
+                    if (!rm.enemies[i].alive || ((pathHit >> i) & 1u)) continue;
                     int dx = rm.enemies[i].x - s_grappleX2, dy = rm.enemies[i].y - s_grappleY2;
                     if (iDistSq(dx, dy) <= 28 * 28) {
                         int16_t kb = iDistSq(dx, dy) > 4 ? fxAtan2(dy, dx) : s_grappleAng;
@@ -2012,6 +2241,14 @@ void gameSceneUpdate() {
                     if (rm.enemies[i].alive && iDistSq(rm.enemies[i].x - m.mx, rm.enemies[i].y - m.my) <= 44 * 44) {
                         damageEnemy(rm, rm.enemies[i], 6 * 4); // 6.0 dmg
                     }
+                }
+                if (!m.visual) {
+                    int cIdx[16], cX[16], cY[16];
+                    int nCrates = collectCrates(rm, cIdx, cX, cY);
+                    for (int i = 0; i < nCrates; i++) {
+                        if (iDistSq(cX[i] - m.mx, cY[i] - m.my) <= 44 * 44) smashCrateAt(rm, cIdx[i], cX[i], cY[i]);
+                    }
+                    if (nCrates > 0) buildRoomTilemap();
                 }
             }
         } else {
@@ -2119,6 +2356,12 @@ void gameSceneUpdate() {
     // Update projectiles
     for (auto& pr : s_projs) {
         if (!pr.active) continue;
+        if (!pr.fromPlayer && pr.frozenMs > 0) {
+            // Time-frozen: hangs in place, keeps its remaining life, and still hurts on contact
+            pr.frozenMs = (int16_t)std::max(0, pr.frozenMs - DT_MS);
+            enemyProjContact(pr, r, toInt(pr.xFx), toInt(pr.yFx));
+            continue;
+        }
         pr.lifeMs -= DT_MS;
         if (pr.lifeMs <= 0) {
             if (pr.isBomb) {
@@ -2441,6 +2684,7 @@ void gameSceneRender() {
         lf.thrust = s_slashThrust; lf.axe = s_slashAxeSlam; lf.icon = s_slashWeaponIcon; lf.color = s_slashColor24; lf.thrustSpr = s_thrustSpr;
         renderSlashFx(lf, sx, sy);
         netRenderRemoteSlashes(camX, camY);
+        if (s_lanceMs > 0) renderLanceShape(sx, sy, s_lanceAngle, s_lanceTrailX, s_lanceTrailY, s_lanceTrailCount, camX, camY);
     }
 
     // Tiny Comet Damaging Trail Nodes (drawn beneath entities)
@@ -2659,6 +2903,7 @@ void gameSceneRender() {
 
     // Tutorial crates are drawn with the generic room crate pass below (lava moat / spikes by worldRenderHazardsAndSpikes)
     worldRenderHazardsAndSpikes(camX, camY);
+    worldRenderEyeTrail(camX, camY);
     // Props (lanterns/mushrooms) appear in every regular room; Level 7 has no mushrooms
     if (roomHasProps(r)) {
         const auto& tpl = roomTemplate(r);

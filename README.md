@@ -107,7 +107,7 @@ PLAY SOLO starts today's seeded run, exactly like the Phaser game. The date come
 ### Co-op (cross-play with the browser version)
 
 **CO-OP** on the main menu plays with up to four adventurers, on 3DS consoles and in the Phaser game's browser lobby at the same time. It speaks the Phaser version's
-protocol (app id `glimmerdeep-roguelike-v1`, room `gd-<code>`, the same lobby / start / `pstate` / `rsync` / `wsync` / `attack` / `interact` messages, relay envelopes,
+protocol (app id `glimmerdeep-roguelike-v2`, room `gd-<code>`, the same lobby / start / `pstate` / `rsync` / `wsync` / `attack` / `interact` messages, relay envelopes,
 host migration) over [Wiistero](https://github.com/faqro/wiistero).
 
 - **CREATE CO-OP** shows a 4-letter code; friends enter it under **JOIN CO-OP** (3DS keyboard) or in the browser's lobby. Everyone presses READY, the host presses START RUN.

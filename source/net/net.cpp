@@ -15,7 +15,7 @@ Session g_net;
 
 namespace {
 
-constexpr const char* APP_ID = "glimmerdeep-roguelike-v1"; // MultiplayerSystem.ts APP_ID
+constexpr const char* APP_ID = "glimmerdeep-roguelike-v2"; // MultiplayerSystem.ts APP_ID
 constexpr int64_t HEARTBEAT_INTERVAL_MS = 3000;
 constexpr int64_t PEER_STALE_TIMEOUT_MS = 12000;
 constexpr const char* DIR = "sdmc:/3ds/glimmerdeep";
