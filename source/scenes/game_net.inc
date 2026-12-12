@@ -67,6 +67,7 @@ struct RemotePlayer {
     int burnFxMs = 0;
     int cometMs = 0, cometAccumMs = 0; // this player's Tiny Comet dash: a spark trail behind them while it runs
     bool sluggish = false, burning = false, giant = false;
+    bool eyeHeld = false;
     uint32_t tint = 0xFFFFFF;
     int64_t lastRecvMs = 0;
     NJson raw;
@@ -450,6 +451,14 @@ static void netApplyPlayerState(const NJson& st, const std::string& peer) {
         else if (sid == "giant") rp.giant = true;
     }
     rp.downedTimerMs = (int)st.get("downedTimerMs").asInt(0);
+    rp.eyeHeld = false;
+    {
+        const int activeSlot = (int)st.get("activeSlot").asInt(0);
+        int slotIdx = 0;
+        for (const NJson& it : st.get("inventory").items()) {
+            if (slotIdx++ == activeSlot) rp.eyeHeld = it.get("id").asString("") == "wandering_eye";
+        }
+    }
     rp.animState = st.get("animState").asString("idle") == "walk" ? 1 : 0;
     rp.lastRecvMs = netNowMs();
     if (!rp.placed) {
@@ -1781,6 +1790,15 @@ static void netDrawRemotePlayers(int camX, int camY, uint32_t restoreTint) {
         Gfx::g_renderer.drawTopSolid(gx, gy - (int)std::lround(1.5f * sh), 5.4f * sh, 1 * sh, 0x0b0917, 115, 8000);
         Gfx::g_renderer.drawTopSolid(gx, gy + (int)std::lround(1.5f * sh), 5.4f * sh, 1 * sh, 0x0b0917, 115, 8000);
         Gfx::g_renderer.drawTopPet(sx, sy, p.idx, p.frame, p.left, def.scale, def.ghost, p.z > 3 ? 11000 : 6000 + (int)p.y + 4, Gfx::g_renderer.wallPrio(sx, sy));
+    }
+}
+
+static void netRenderRemoteEyeTrails(int camX, int camY) {
+    if (curRoom().isTutorial) return;
+    for (const auto& kv : s_remote) {
+        const RemotePlayer& rp = kv.second;
+        if (!rp.eyeHeld || rp.downed || !rp.placed || rp.gx != s_player.gx || rp.gy != s_player.gy) continue;
+        worldRenderEyeTrailFrom((int)std::lround(rp.x), (int)std::lround(rp.y), rp.gx, rp.gy, camX, camY);
     }
 }
 

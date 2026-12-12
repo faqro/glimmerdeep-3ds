@@ -493,10 +493,7 @@ static void triggerEventAltar(RoomData& r) {
 
 // Fully restores the held item's durability. The anvil can only ever be used once, by one player of the whole party.
 static void useAnvil(RoomData& r) {
-    if (r.anvilUsed) {
-        showToast("The anvil has already been used", Gfx::COL_GRAY);
-        return;
-    }
+    if (r.anvilUsed) return;
     InventoryItem& item = s_player.inventory[s_player.activeSlot];
     if (item.empty()) {
         showToast("Hold an item to repair it", Gfx::COL_YELLOW);
@@ -710,8 +707,8 @@ static void worldBuildPrompt(char* out, size_t cap) {
         std::snprintf(out, cap, "A: Inspect Altar");
         return;
     }
-    if (r.type == RoomType::anvil && iDistSq(px - 88, py - 84) < 32 * 32) {
-        std::snprintf(out, cap, "%s", r.anvilUsed ? "[PROHIBITED] Anvil already used" : "A: Repair held item at Anvil");
+    if (r.type == RoomType::anvil && !r.anvilUsed && iDistSq(px - 88, py - 84) < 32 * 32) {
+        std::snprintf(out, cap, "A: Repair held item at Anvil");
         return;
     }
     if (r.type == RoomType::boss && r.bossDefeated &&
@@ -1064,14 +1061,11 @@ static bool worldFindEyeGoal(int gx, int gy, int& dirOut, bool& wallOut, int& ne
 }
 
 // Soft purple glowing trail on the floor from the holder of a Wandering Eye towards the exit (or cracked wall) of the route
-static void worldRenderEyeTrail(int camX, int camY) {
-    if (curRoom().isTutorial || s_player.activeSlot < 0 || s_player.activeSlot >= MAX_INV_SLOTS) return;
-    const InventoryItem& held = s_player.inventory[s_player.activeSlot];
-    if (held.empty() || std::string_view(held.id) != "wandering_eye" || s_player.downed) return;
+static void worldRenderEyeTrailFrom(int sx, int sy, int fromGx, int fromGy, int camX, int camY) {
     RoomData& r = curRoom();
     int dir = 0, nextGx = -1, nextGy = -1;
     bool wall = false;
-    if (!worldFindEyeGoal(s_player.gx, s_player.gy, dir, wall, nextGx, nextGy)) return;
+    if (!worldFindEyeGoal(fromGx, fromGy, dir, wall, nextGx, nextGy)) return;
     const int roomW = r.widthTiles * TILE_SIZE, roomH = r.heightTiles * TILE_SIZE;
     // Stops just inside the floor so the trail never draws over the wall row
     int tx = dir == 2 ? roomW - 20 : dir == 3 ? 20 : roomW / 2;
@@ -1087,7 +1081,6 @@ static void worldRenderEyeTrail(int camX, int camY) {
         }
         if (pick >= 0) { tx = r.hallwayDoors[pick].tx * TILE_SIZE + 8; ty = r.hallwayDoors[pick].ty * TILE_SIZE + 8; }
     }
-    const int sx = toInt(s_player.xFx), sy = toInt(s_player.yFx);
     const int dist = iSqrt32(iDistSq(tx - sx, ty - sy));
     if (dist < 12) return;
     const float ux = (float)(tx - sx) / (float)dist, uy = (float)(ty - sy) / (float)dist;
@@ -1103,6 +1096,13 @@ static void worldRenderEyeTrail(int camX, int camY) {
         Gfx::g_renderer.drawTopGlow(x, y, 96, 0xd8bfff, (int)(190.0f * pulse), 6001);
         dots++;
     }
+}
+
+static void worldRenderEyeTrail(int camX, int camY) {
+    if (curRoom().isTutorial || s_player.activeSlot < 0 || s_player.activeSlot >= MAX_INV_SLOTS) return;
+    const InventoryItem& held = s_player.inventory[s_player.activeSlot];
+    if (held.empty() || std::string_view(held.id) != "wandering_eye" || s_player.downed) return;
+    worldRenderEyeTrailFrom(toInt(s_player.xFx), toInt(s_player.yFx), s_player.gx, s_player.gy, camX, camY);
 }
 static void worldRenderHazardsAndSpikes(int camX, int camY) {
     if (curRoom().isTestRoom) {
