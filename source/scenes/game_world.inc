@@ -388,6 +388,7 @@ static void updatePuzzleBlocks(RoomData& r) {
         b.tx = (int8_t)ntx;
         b.ty = (int8_t)nty;
         s_blockPushCooldownMs = 210;
+        netOnBlockMoved(bi, ntx, nty);
         g_audio.playSfx(SfxId::swing);
         checkBlockPuzzleSolved(r);
         return;
@@ -627,6 +628,7 @@ static bool worldInteract() {
     if (r.puzzleKind == PuzzleKind::block_push && pz.blockCount > 0 &&
         iDistSq(px - (pz.resetTx * 16 + 8), py - (pz.resetTy * 16 + 8)) < 26 * 26) {
         resetPuzzleBlocks(r, true);
+        netOnBlocksReset();
         return true;
     }
 

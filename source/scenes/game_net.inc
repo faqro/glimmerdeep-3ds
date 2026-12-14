@@ -279,6 +279,29 @@ static void netOnSpikeArmed(int idx) {
     Net::g_net.broadcastInteract(j);
 }
 
+// Push-block ids are "b<i>" (or "sb<i>" in secret rooms), tile coordinates in x / y: the same wire format as the Phaser build
+static void netBlockId(const RoomData& r, int idx, char* out, size_t cap) {
+    std::snprintf(out, cap, "%s%d", r.type == RoomType::secret ? "sb" : "b", idx);
+}
+
+static void netOnBlockMoved(int idx, int ntx, int nty) {
+    if (!netActive()) return;
+    RoomData& r = curRoom();
+    NJson j = netInteractBase("block", r.gx, r.gy);
+    char key[8];
+    netBlockId(r, idx, key, sizeof(key));
+    j.set("targetId", key);
+    j.set("x", ntx);
+    j.set("y", nty);
+    Net::g_net.broadcastInteract(j);
+}
+
+static void netOnBlocksReset() {
+    if (!netActive()) return;
+    RoomData& r = curRoom();
+    Net::g_net.broadcastInteract(netInteractBase("block_reset", r.gx, r.gy));
+}
+
 // ---------------------------------------------------------------------------------------------
 // Local player -> pstate
 // ---------------------------------------------------------------------------------------------
@@ -1197,6 +1220,24 @@ static void netHandleInteract(const NJson& ev, const std::string& from) {
         if (r == &curRoom() && idx >= 0 && idx < s_wSpikeCount && s_wSpikes[idx].state == 0) {
             s_wSpikes[idx].state = 1;
             s_wSpikes[idx].standMs = 500;
+        }
+    } else if (kind == "block" && r) {
+        // "b1" / "sb1" -> block index 1
+        size_t d = target.find_first_of("0123456789");
+        const int idx = d == std::string::npos ? -1 : std::atoi(target.c_str() + d);
+        PuzzleLayout& pz = r->puzzle;
+        if (idx >= 0 && idx < pz.blockCount && ev.has("x") && ev.has("y")) {
+            PuzzleBlock& b = pz.blocks[idx];
+            if (r == &curRoom()) s_blockAnim[idx] = { (int16_t)(b.tx * 16 + 8), (int16_t)(b.ty * 16 + 8), 110 };
+            b.tx = (int8_t)ev.get("x").asInt(b.tx);
+            b.ty = (int8_t)ev.get("y").asInt(b.ty);
+            if (r == &curRoom()) checkBlockPuzzleSolved(*r);
+        }
+    } else if (kind == "block_reset" && r) {
+        for (int i = 0; i < r->puzzle.blockCount; i++) {
+            r->puzzle.blocks[i].tx = r->puzzle.blocks[i].initialTx;
+            r->puzzle.blocks[i].ty = r->puzzle.blocks[i].initialTy;
+            s_blockAnim[i].ms = 0;
         }
     } else if (kind == "enemy_hit") {
         netApplyEnemyHit(ev);

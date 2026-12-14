@@ -182,6 +182,8 @@ static void netOnLootPickup(RoomData& r, const LootSpawn& l);
 static void netOnCrateBroken(RoomData& r, int cx, int cy);
 static void netOnShopBuy(RoomData& r, int idx);
 static void netOnSpikeArmed(int idx);
+static void netOnBlockMoved(int idx, int ntx, int nty);
+static void netOnBlocksReset();
 static bool netRedirectEnemyDamage(RoomData& r, EnemySpawn& e, int dmgQ4);
 static bool netOnLocalZeroHp();
 static bool netReviveAlly(const char* itemId, int amountHp, bool all);
