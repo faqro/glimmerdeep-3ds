@@ -99,6 +99,25 @@ int wRayReach(const RoomData& r, int px, int py, fx32 c, fx32 s, int maxD, int s
     return maxD;
 }
 
+// Same scans, but crates do not stop them (Phaser: thunder rod, thrust weapons, prism beams and Cloudbreaker only collide with walls)
+bool wWallSolidAt(const RoomData& r, int x, int y) {
+    int W = r.widthTiles * TILE_SIZE, H = r.heightTiles * TILE_SIZE;
+    if (x < 17 || x > W - 17 || y < 17 || y > H - 17) return true;
+    return isTileSolidNoCrates(r, x / TILE_SIZE, y / TILE_SIZE);
+}
+
+int wWallRayReach(const RoomData& r, int px, int py, fx32 c, fx32 s, int maxD, int step) {
+    for (int d = 8; d <= maxD; d += step) {
+        if (wWallSolidAt(r, px + toInt(c * d), py + toInt(s * d))) return d;
+    }
+    return maxD;
+}
+
+bool wWallMargin(const RoomData& r, int x, int y, int m) {
+    return isTileSolidNoCrates(r, (x - m) / TILE_SIZE, (y - m) / TILE_SIZE) || isTileSolidNoCrates(r, (x + m) / TILE_SIZE, (y - m) / TILE_SIZE) ||
+           isTileSolidNoCrates(r, (x - m) / TILE_SIZE, (y + m) / TILE_SIZE) || isTileSolidNoCrates(r, (x + m) / TILE_SIZE, (y + m) / TILE_SIZE);
+}
+
 template <class F>
 void wForEachCrate(RoomData& r, F f) {
     forEachRoomCrate(r, [&](int i, int tx, int ty) {
@@ -296,6 +315,19 @@ bool wProjHitsWall(Projectile& pr, RoomData& r, fx32 prevX, fx32 prevY, bool& hi
         return true;
     }
     int tx = x / TILE_SIZE, ty = y / TILE_SIZE;
+    if (pr.boomerang) {
+        // Phaser pads every wall and crate box by 3px for boomerangs
+        if (!wSolidMargin(r, x, y, 3)) return false;
+        const int px0 = toInt(prevX), py0 = toInt(prevY);
+        hitX = wSolidMargin(r, x, py0, 3);
+        hitY = wSolidMargin(r, px0, y, 3);
+        if (!hitX && !hitY) { hitX = true; hitY = true; }
+        if (pr.fromPlayer) {
+            for (int oy = -3; oy <= 3; oy += 6)
+                for (int ox = -3; ox <= 3; ox += 6) wSmashCrateAtTile(r, (x + ox) / TILE_SIZE, (y + oy) / TILE_SIZE);
+        }
+        return true;
+    }
     if (!isTileSolid(r, tx, ty)) return false;
     int ptx = toInt(prevX) / TILE_SIZE, pty = toInt(prevY) / TILE_SIZE;
     hitX = (ptx != tx) && isTileSolid(r, tx, pty);
@@ -527,7 +559,7 @@ void wCloudbreakerStart(RoomData& r, int px, int py, int16_t ang, bool alreadyCo
         int sy = py + toInt(s * (step * 16));
         int W = r.widthTiles * TILE_SIZE, H = r.heightTiles * TILE_SIZE;
         if (sx < 17 || sx > W - 17 || sy < 17 || sy > H - 17) break;
-        if (wSolidMargin(r, sx, sy, 1)) break;
+        if (wWallMargin(r, sx, sy, 1)) break;
         s_cbSteps[slot++] = { true, (int16_t)((step - 1) * 28), 0, (int16_t)sx, (int16_t)sy };
     }
 }
@@ -624,7 +656,7 @@ void wMeleeAttack(const Data::WeaponDef* w, int slotIdx, RoomData& r) {
     int sy = isSpin ? py : py + toInt(s * 16);
 
     int reach = range;
-    if (isPierce) reach = wRayReach(r, px, py, c, s, range, 4);
+    if (isPierce) reach = wWallRayReach(r, px, py, c, s, range, 4);
 
     s_slashTimerMs = isAxe ? 220 : (isSwipe ? (isAstral ? 145 : 105) : ((isWhip || isPierce) ? 180 : (cuts ? 220 : 150)));
     s_slashAngle = ang;
@@ -752,7 +784,7 @@ void wFrostNeedle(const Data::WeaponDef& w, RoomData& r, int speed) {
     int px = toInt(s_player.xFx), py = toInt(s_player.yFx);
     int16_t ang = s_player.aimAngle;
     fx32 c = fxCos(ang), s = fxSin(ang);
-    int needleReach = wRayReach(r, px, py, c, s, 32, 4);
+    int needleReach = wWallRayReach(r, px, py, c, s, 32, 4);
     g_audio.playSfx(SfxId::stab);
     int thrustDist = std::min(needleReach, 20);
     s_slashTimerMs = 180;
@@ -791,7 +823,7 @@ void wThunderRod(const Data::WeaponDef& w, RoomData& r) {
     int px = toInt(s_player.xFx), py = toInt(s_player.yFx);
     int16_t ang = s_player.aimAngle;
     fx32 c = fxCos(ang), s = fxSin(ang);
-    int boltLen = wRayReach(r, px, py, c, s, w.range, 4);
+    int boltLen = wWallRayReach(r, px, py, c, s, w.range, 4);
     int endX = px + toInt(c * boltLen), endY = py + toInt(s * boltLen);
     wSpawnBolt(px, py, endX, endY);
     spawnBurst(endX, endY, 0x6ef3ff, 5);
@@ -1021,7 +1053,7 @@ void wUpdateTimers(RoomData& r) {
         b.activeMs -= W_DT;
         if (b.activeMs <= 0) { b.active = false; continue; }
         fx32 c = fxCos(b.angle), s = fxSin(b.angle);
-        int len = wRayReach(r, px, py, c, s, b.range, 3);
+        int len = wWallRayReach(r, px, py, c, s, b.range, 3);
         b.fxAccumMs += W_DT;
         if (b.fxAccumMs >= 95) {
             b.fxAccumMs = 0;
@@ -1234,7 +1266,7 @@ void renderWeaponFx(int camX, int camY, int px, int py) {
         if (!b.active) continue;
         RoomData& rm = curRoom();
         fx32 c = fxCos(b.angle), s = fxSin(b.angle);
-        int len = wRayReach(rm, px, py, c, s, b.range, 3);
+        int len = wWallRayReach(rm, px, py, c, s, b.range, 3);
         bool charging = b.chargeMs > 0;
         int step = charging ? 24 : 12;
         int spr = wProjSpr(charging ? "particle_spark" : "proj_shard");

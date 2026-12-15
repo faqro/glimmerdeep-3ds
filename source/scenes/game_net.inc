@@ -46,6 +46,10 @@ struct RemotePet {
     bool active = false, flying = false, left = false;
     float x = 0, y = 0, z = 0, visY = 0; // visY: visual-only vertical offset (snake wriggle)
     int animMs = 0, hopMs = 0, hopCdMs = 0, frame = 0;
+    // Cached BFS waypoint of the ground pets (repathed every 150 ms like the summoned skeletons)
+    int pathMs = 0, wpX = 0, wpY = 0;
+    float pathGoalX = 0, pathGoalY = 0;
+    bool pathDirect = false;
 };
 
 struct RemotePlayer {
@@ -86,6 +90,14 @@ static int s_netSyncedHp[MAX_ROOM_ENEMIES];
 static float s_netLastX = 0, s_netLastY = 0;
 static bool s_netWasAuthority = true;
 static bool s_mpEnding = false;
+// Host side: the last state of players that dropped out, by uid, so they get their character back when they rejoin (e.g. after sleep)
+static std::map<std::string, std::pair<int, NJson>> s_netDisconnected;
+// Client side: the host's `start` arrived after a rejoin; the run is restarted from netUpdate, never from inside the network callback
+static bool s_netRestartPending = false;
+static bool s_netRestartHasRestore = false;
+static uint32_t s_netRestartSeed = 0;
+static int s_netRestartLevel = 0;
+static NJson s_netRestartPlayer;
 static int s_netContactCdMs = 0;
 
 static void netResetTargets() {
@@ -730,6 +742,7 @@ static void netApplyProjectiles(RoomData& r, const NJson& list) {
     for (const NJson& sp : list.items()) {
         if (sp.get("fromPlayer").asBool(false)) continue;
         if ((int)sp.get("gx").asInt(r.gx) != r.gx || (int)sp.get("gy").asInt(r.gy) != r.gy) continue;
+        if (sp.get("ownerId").asString("") == Net::g_net.localPeerId) continue;
         const std::string uid = sp.get("uid").asString("");
         uint32_t id = 2166136261u;
         for (char c : uid) id = (id ^ (uint8_t)c) * 16777619u;
@@ -1333,6 +1346,8 @@ static void netApplyWorldSync(const NJson& sync) {
         s_solidRoom = nullptr;
         buildRoomTilemap();
     }
+    if (sync.has("projectiles") && (int)sync.get("hostGx").asInt(-1) == cur.gx && (int)sync.get("hostGy").asInt(-1) == cur.gy)
+        netApplyProjectiles(cur, sync.get("projectiles"));
     redrawSubScreen();
 }
 
@@ -1415,15 +1430,95 @@ static NJson netBuildWorldSync() {
 // ---------------------------------------------------------------------------------------------
 // Per frame
 // ---------------------------------------------------------------------------------------------
+static void gameSceneEnterImpl(bool tutorial, uint32_t seed, int levelIndex, bool multiplayer);
+
+// A character as the host saved it (or as this peer broadcast it) onto the local player
+static void netRestorePlayerStats(const NJson& st, PlayerState& p) {
+    p.maxHp = (int16_t)clampInt((int)st.get("maxHp").asInt(p.maxHp), 1, 2000);
+    p.hp = (int16_t)clampInt((int)st.get("hp").asInt(p.hp), 0, p.maxHp);
+    if (st.get("downed").asBool(false)) p.hp = (int16_t)std::max((int)p.hp, p.maxHp / 2);
+    p.downed = false;
+    p.shield = (int16_t)clampInt((int)st.get("shield").asInt(p.shield), 0, 2000);
+    p.maxStamina = (int16_t)clampInt((int)std::lround(st.get("maxStamina").asNumber(p.maxStamina / 100.0) * 100.0), 100, 3000);
+    p.stamina = (int16_t)clampInt((int)std::lround(st.get("stamina").asNumber(p.stamina / 100.0) * 100.0), 0, p.maxStamina);
+    p.shards = (int16_t)clampInt((int)st.get("shards").asInt(p.shards), 0, 32000);
+    p.activeSlot = (int8_t)clampInt((int)st.get("activeSlot").asInt(0), 0, MAX_INV_SLOTS - 1);
+    int slot = 0;
+    for (const NJson& it : st.get("inventory").items()) {
+        if (slot >= MAX_INV_SLOTS) break;
+        InventoryItem item = createItemInstance(it.get("id").asString("").c_str());
+        if (!item.empty()) item.uses = (int16_t)clampInt((int)it.get("uses").asInt(item.uses), 0, item.maxUses);
+        p.inventory[slot++] = item;
+    }
+    while (slot < MAX_INV_SLOTS) p.inventory[slot++] = InventoryItem{};
+    for (auto& s : p.statuses) s.remainingMs = 0;
+    p.statusOrderCount = 0;
+    for (const NJson& se : st.get("statusEffects").items()) {
+        const std::string id = se.get("id").asString("");
+        const int ms = (int)se.get("remainingMs").asInt(0);
+        if (ms <= 0) continue;
+        for (int i = 0; i < (int)Data::StatusEffectId::COUNT; i++) {
+            if (id == kNetStatusNames[i]) addStatus(p, (Data::StatusEffectId)i, ms);
+        }
+    }
+}
+
+// Back in the room after the console slept: continue the run on the host's floor with this peer's own character (the host's saved copy when it has one)
+static void netRestartAfterRejoin() {
+    const PlayerState keep = s_player;
+    const int prevLevel = s_floor.levelIndex;
+    const uint32_t runStartFrame = s_runStartFrame, totalShards = s_totalShards;
+    const int roomsPrior = s_roomsCompletedPrior;
+    const bool bought = s_runBought, hurt = s_runHurtEnemy, healed = s_runHealed, skipped = s_runSkippedRoom;
+    gameSceneEnterImpl(false, s_netRestartSeed, s_netRestartLevel, true);
+    s_runStartFrame = runStartFrame;
+    s_totalShards = totalShards;
+    s_roomsCompletedPrior = roomsPrior;
+    s_runBought = bought;
+    s_runHurtEnemy = hurt;
+    s_runHealed = healed;
+    s_runSkippedRoom = skipped;
+    s_player = keep;
+    int gx = keep.gx, gy = keep.gy, x = toInt(keep.xFx), y = toInt(keep.yFx);
+    bool placed = s_netRestartLevel == prevLevel;
+    if (s_netRestartHasRestore) {
+        netRestorePlayerStats(s_netRestartPlayer, s_player);
+        gx = (int)s_netRestartPlayer.get("gx").asInt(gx);
+        gy = (int)s_netRestartPlayer.get("gy").asInt(gy);
+        x = (int)s_netRestartPlayer.get("x").asNumber(x);
+        y = (int)s_netRestartPlayer.get("y").asNumber(y);
+        placed = true;
+    }
+    s_netRestartHasRestore = false;
+    s_netRestartPlayer = NJson();
+    s_prevShards = s_player.shards;
+    if (placed && gx >= 0 && gx < GRID_SIZE && gy >= 0 && gy < GRID_SIZE && s_floor.rooms[gy][gx].exists) enterRoomPx(gx, gy, x, y);
+    else if (s_floor.levelIndex == 6) enterRoomPx(s_floor.startGx, s_floor.startGy, 36, 72);
+    else enterRoom(s_floor.startGx, s_floor.startGy, 5, 5);
+    showToast("Reconnected to run!", Gfx::COL_MINT);
+}
+
 static void netSetupCallbacks() {
     auto& n = Net::g_net;
+    n.runActive = true;
     n.onChatMessage = [](const std::string& sender, const std::string& text) {
         char msg[96];
         std::snprintf(msg, sizeof(msg), "%.14s: %.60s", sender.c_str(), text.c_str());
         showToast(msg, Gfx::COL_SKY);
     };
     n.onLobbyUpdate = nullptr;
-    n.onGameStart = nullptr;
+    n.onGameStart = [](uint32_t seed, int levelIndex, const NJson* restore) {
+        if (!Net::g_net.rejoining()) return;
+        s_netRestartPending = true;
+        s_netRestartSeed = seed;
+        s_netRestartLevel = levelIndex;
+        s_netRestartHasRestore = restore != nullptr;
+        if (restore) s_netRestartPlayer = *restore;
+    };
+    n.onRejoin = [](bool failed) {
+        if (failed) showToast("Reconnect failed - leave and rejoin", Gfx::COL_ROSE);
+        else showToast("Reconnecting...", Gfx::COL_YELLOW);
+    };
     n.onPlayAgain = nullptr;
     n.onRemotePlayerState = [](const NJson& st, const std::string& peer) { netApplyPlayerState(st, peer); };
     n.onWorldSync = [](const NJson& sync) { netApplyWorldSync(sync); };
@@ -1438,12 +1533,38 @@ static void netSetupCallbacks() {
     n.onRemoteAttack = [](const NJson& ev, const std::string& peer) { netReplayRemoteAttack(ev, peer); };
     n.onRemoteInteract = [](const NJson& ev, const std::string& from) { netHandleInteract(ev, from); };
     n.onPeerJoined = [](const std::string& peerId, const Net::LobbyPlayer& info) {
+        if (Net::g_net.mode != Net::Mode::host) {
+            char msg[64];
+            std::snprintf(msg, sizeof(msg), "%.16s joined!", info.name.c_str());
+            showToast(msg, Gfx::COL_MINT);
+            return;
+        }
+        // A player coming back (same uid) gets the saved copy of their character; a stale entry of the old connection works as well
+        const NJson* restore = nullptr;
+        auto saved = s_netDisconnected.find(info.uid);
+        if (!info.uid.empty() && saved != s_netDisconnected.end() && saved->second.first == s_floor.levelIndex) restore = &saved->second.second;
+        else if (!info.uid.empty()) {
+            for (const auto& lp : Net::g_net.players) {
+                auto old = s_remote.find(lp.peerId);
+                if (lp.uid == info.uid && lp.peerId != peerId && old != s_remote.end() && old->second.raw.isObject()) restore = &old->second.raw;
+            }
+        }
         char msg[64];
-        std::snprintf(msg, sizeof(msg), "%.16s joined!", info.name.c_str());
+        std::snprintf(msg, sizeof(msg), "%.16s %s!", info.name.c_str(), restore ? "reconnected" : "joined");
         showToast(msg, Gfx::COL_MINT);
-        if (Net::g_net.mode == Net::Mode::host) Net::g_net.sendStartToPeer(peerId, s_mpFloorSeed, s_floor.levelIndex, nullptr);
+        Net::g_net.sendStartToPeer(peerId, s_mpFloorSeed, s_floor.levelIndex, restore);
+        if (saved != s_netDisconnected.end()) s_netDisconnected.erase(saved);
     };
     n.onPeerLeft = [](const std::string& peerId, const Net::LobbyPlayer* leaving) {
+        auto rp = s_remote.find(peerId);
+        if (rp != s_remote.end() && leaving && !leaving->uid.empty() && rp->second.raw.isObject()) {
+            bool rejoined = false;
+            for (const auto& lp : Net::g_net.players) rejoined = rejoined || (lp.uid == leaving->uid && lp.peerId != peerId);
+            if (!rejoined) {
+                if (s_netDisconnected.size() >= 8) s_netDisconnected.clear();
+                s_netDisconnected[leaving->uid] = { s_floor.levelIndex, rp->second.raw };
+            }
+        }
         s_remote.erase(peerId);
         char msg[64];
         std::snprintf(msg, sizeof(msg), "%.16s disconnected", leaving ? leaving->name.c_str() : "A player");
@@ -1457,7 +1578,7 @@ static void netSetupCallbacks() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Teammates' pets (visual only): Phaser GameScene.updateSinglePet, with the pathfinding reduced to sliding along walls
+// Teammates' pets (visual only): Phaser GameScene.updateSinglePet; the ground pets follow the skeletons' BFS waypoints (skWaypoint)
 // ---------------------------------------------------------------------------------------------
 static bool netPetOverFloor(const RoomData& r, float x, float y) {
     const int W = r.widthTiles * TILE_SIZE, H = r.heightTiles * TILE_SIZE;
@@ -1465,19 +1586,30 @@ static bool netPetOverFloor(const RoomData& r, float x, float y) {
     return !wSolidMargin(r, (int)x, (int)y, 9);
 }
 
-static void netPetMove(const RoomData& r, RemotePet& p, float tx, float ty, float step, bool ground) {
+static void netPetMove(RemotePet& p, float tx, float ty, float step) {
     const float dx = tx - p.x, dy = ty - p.y, d = std::hypot(dx, dy);
     if (d < 0.001f) return;
     if (std::fabs(dx / d) > 0.15f) p.left = dx < 0;
     const float k = std::min(step, d) / d;
-    float mx = dx * k, my = dy * k;
-    if (ground && !netPetOverFloor(r, p.x + mx, p.y + my)) {
-        if (netPetOverFloor(r, p.x + mx, p.y)) my = 0;
-        else if (netPetOverFloor(r, p.x, p.y + my)) mx = 0;
-        else return;
+    p.x += dx * k;
+    p.y += dy * k;
+}
+
+// Next point of the path to (goalX, goalY): the goal itself on a clear line, else the BFS waypoint
+static void netPetWaypoint(const RoomData& r, RemotePet& p, int dtMs, float goalX, float goalY, float& wx, float& wy) {
+    p.pathMs -= dtMs;
+    const bool reached = !p.pathDirect && std::hypot(p.wpX - p.x, p.wpY - p.y) < 2.0f;
+    if (p.pathMs <= 0 || reached || std::fabs(p.pathGoalX - goalX) > 12 || std::fabs(p.pathGoalY - goalY) > 12) {
+        p.pathMs = 150;
+        p.pathGoalX = goalX;
+        p.pathGoalY = goalY;
+        int ox, oy;
+        p.pathDirect = skWaypoint(r, (int)p.x, (int)p.y, (int)goalX, (int)goalY, ox, oy);
+        p.wpX = ox;
+        p.wpY = oy;
     }
-    p.x += mx;
-    p.y += my;
+    wx = p.pathDirect ? goalX : (float)p.wpX;
+    wy = p.pathDirect ? goalY : (float)p.wpY;
 }
 
 static void netUpdatePet(const RoomData& r, RemotePlayer& owner, int dtMs, float timeMs) {
@@ -1517,7 +1649,7 @@ static void netUpdatePet(const RoomData& r, RemotePlayer& owner, int dtMs, float
         if (shouldFly) {
             const float targetZ = 7 + std::sin(timeMs * 0.009f) * 1.6f;
             p.z += (targetZ - p.z) * std::min(1.0f, dt * 10);
-            if (dist > 3) netPetMove(r, p, targetX, targetY, std::min(dist, std::min(speed, 44 + dist * 1.7f) * dt), false);
+            if (dist > 3) netPetMove(p, targetX, targetY, std::min(dist, std::min(speed, 44 + dist * 1.7f) * dt));
             p.animMs += dtMs;
             frame = (p.animMs / 110) % 2 == 0 ? 1 : 2;
         } else {
@@ -1526,7 +1658,7 @@ static void netUpdatePet(const RoomData& r, RemotePlayer& owner, int dtMs, float
         }
     } else if (def.style == PS::float_) {
         p.z = 5 + std::sin(timeMs * 0.005f + p.x * 0.05f) * 2;
-        if (dist > 8) netPetMove(r, p, targetX, targetY, std::min(dist, std::min(speed, 34 + dist * 1.4f) * dt), false);
+        if (dist > 8) netPetMove(p, targetX, targetY, std::min(dist, std::min(speed, 34 + dist * 1.4f) * dt));
         p.animMs += dtMs;
         frame = (p.animMs / 220) % 3;
     } else if (def.style == PS::hop) {
@@ -1534,7 +1666,11 @@ static void netUpdatePet(const RoomData& r, RemotePlayer& owner, int dtMs, float
             p.hopMs = std::max(0, p.hopMs - dtMs);
             const float progress = 1.0f - (float)p.hopMs / 260.0f;
             p.z = std::sin(progress * 3.14159265f) * 6;
-            if (hasSafe) netPetMove(r, p, safeX, safeY, speed * dt, true);
+            if (hasSafe) {
+                float wx, wy;
+                netPetWaypoint(r, p, dtMs, safeX, safeY, wx, wy);
+                if (std::hypot(wx - p.x, wy - p.y) > 2) netPetMove(p, wx, wy, speed * dt);
+            }
             frame = progress < 0.75f ? 1 : 2;
         } else {
             p.z = 0;
@@ -1547,7 +1683,9 @@ static void netUpdatePet(const RoomData& r, RemotePlayer& owner, int dtMs, float
     } else {
         const bool cat = def.style == PS::cat, crawl = def.style == PS::crawl, slither = def.style == PS::slither;
         if (dist > 10 && hasSafe) {
-            netPetMove(r, p, safeX, safeY, (crawl ? speed : std::min(speed, 32 + dist * 1.6f)) * dt, true);
+            float wx, wy;
+            netPetWaypoint(r, p, dtMs, safeX, safeY, wx, wy);
+            if (std::hypot(wx - p.x, wy - p.y) > 1) netPetMove(p, wx, wy, (crawl ? speed : std::min(speed, 32 + dist * 1.6f)) * dt);
             p.animMs += dtMs;
             if (slither) {
                 frame = (p.animMs / 170) % 3;
@@ -1605,6 +1743,11 @@ static void netStepCape(RemotePlayer& rp, int dt) {
 }
 
 static void netUpdate(int dt) {
+    if (s_netRestartPending) {
+        s_netRestartPending = false;
+        if (netActive()) netRestartAfterRejoin();
+        return;
+    }
     if (!netActive()) {
         s_netFollowerView = false;
         return;
@@ -2194,7 +2337,7 @@ static void netReplayRemoteAttack(const NJson& ev, const std::string& peer) {
         return;
     }
     if (st == WStyle::flamethrower) {
-        const int reach = wRayReach(r, x, y, c, s, w->range, 4);
+        const int reach = wWallRayReach(r, x, y, c, s, w->range, 4);
         for (int i = 0; i < 5; i++) {
             const int16_t a = (int16_t)(ang + wpRandRange(-1830, 1830)); // +/-0.2 rad
             const int travel = std::max(12, (reach * wpRandRange(75, 100)) / 100);
@@ -2204,7 +2347,7 @@ static void netReplayRemoteAttack(const NJson& ev, const std::string& peer) {
         return;
     }
     if (st == WStyle::beam_prism) {
-        const int len = wRayReach(r, x, y, c, s, w->range, 3);
+        const int len = wWallRayReach(r, x, y, c, s, w->range, 3);
         for (int d = 8; d <= len; d += 24) spawnFireParticles(x + toInt(c * d), y + toInt(s * d), 1);
         spawnFireParticles(x + toInt(c * len), y + toInt(s * len), 1);
         return;
@@ -2228,7 +2371,7 @@ static void netReplayRemoteAttack(const NJson& ev, const std::string& peer) {
         SlashFx f;
         f.angle = ang;
         f.timerMs = axe ? 220 : (swipe ? (astral ? 145 : 105) : ((whip || pierce) ? 180 : (st == WStyle::heavy_sword ? 220 : 150)));
-        f.range = pierce ? wRayReach(r, x, y, c, s, w->range, 4) : w->range;
+        f.range = pierce ? wWallRayReach(r, x, y, c, s, w->range, 4) : w->range;
         f.is360 = st == WStyle::spin_flail;
         f.whip = whip;
         f.thrust = pierce;
@@ -2246,7 +2389,7 @@ static void netReplayRemoteAttack(const NJson& ev, const std::string& peer) {
 
     if (wid == "frost_needle") {
         g_audio.playSfx(SfxId::stab);
-        const int reach = wRayReach(r, x, y, c, s, 32, 4);
+        const int reach = wWallRayReach(r, x, y, c, s, 32, 4);
         SlashFx f;
         f.angle = ang; f.timerMs = 180; f.range = reach; f.thrust = true; f.icon = w->iconKey; f.color = color;
         f.thrustSpr = wProjSpr("proj_needle");
@@ -2257,7 +2400,7 @@ static void netReplayRemoteAttack(const NJson& ev, const std::string& peer) {
     }
     if (wid == "thunder_rod") {
         g_audio.playSfx(SfxId::lightning);
-        const int len = wRayReach(r, x, y, c, s, w->range, 4);
+        const int len = wWallRayReach(r, x, y, c, s, w->range, 4);
         wSpawnBolt(x, y, x + toInt(c * len), y + toInt(s * len));
         spawnBurst(x + toInt(c * len), y + toInt(s * len), 0x6ef3ff, 5);
         return;

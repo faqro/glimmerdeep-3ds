@@ -425,7 +425,7 @@ static void bossBeamHitPlayer(BCtx& c, int dmg, int& cdMs, int& endX, int& endY,
     for (int d = startD; d <= maxLen; d += stepD) {
         int rx = e.x + toInt(cs * d), ry = e.y + toInt(sn * d);
         if (rx < 16 || rx > rw - 16 || ry < 16 || ry > rh - 16) { endX = rx; endY = ry; return; }
-        if (isTileSolid(r, rx / TILE_SIZE, ry / TILE_SIZE)) { endX = rx; endY = ry; return; }
+        if (isTileSolidNoCrates(r, rx / TILE_SIZE, ry / TILE_SIZE)) { endX = rx; endY = ry; return; }
         if (cdMs <= 0 && iDistSq(rx - c.plx, ry - c.ply) < 9 * 9) {
             cdMs = 450;
             if (nyar) {

@@ -78,6 +78,9 @@ public:
     void shutdown();
     void update();                // call once per frame: pumps Wiistero (all callbacks below run here)
     bool inRoom() const { return room_ != nullptr; }
+    // True after the console woke from sleep until the room is rejoined (a co-op run: the host's start message, the lobby: the host's info)
+    bool rejoining() const { return rejoining_; }
+    bool runActive = false; // set by the scenes: a co-op run is under way (true) or the lobby is open (false)
 
     // ---- roster ----
     LobbyPlayer* findPlayer(const std::string& peerId);
@@ -115,6 +118,8 @@ public:
     std::function<void()> onPlayAgain;
     std::function<void(const std::string& sender, const std::string& text)> onChatMessage;
     std::function<void(const std::string& message)> onConnectionError;
+    // A rejoin after sleep started (failed == false) or was given up (failed == true)
+    std::function<void(bool failed)> onRejoin;
 
     // ---- diagnostics ----
     void log(const char* fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -145,6 +150,13 @@ private:
     int64_t nextHeartbeatMs_ = 0;
     std::vector<std::string> logLines_;
     FILE* logFile_ = nullptr;
+    bool rejoining_ = false;
+    bool rejoinHost_ = false;   // we were the host: host the room again if nobody else took it over
+    bool rejoinAsHost_ = false;
+    std::string rejoinCode_;
+    int64_t rejoinNextTryMs_ = 0;
+    int64_t rejoinGiveUpMs_ = 0;
+    int64_t rejoinStartWaitMs_ = 0;
 
     void connectRoom(const std::string& code, bool isHost);
     void setupRoom();
@@ -166,6 +178,10 @@ private:
     void heartbeat();
     void clearCallbacks();
     void teardownRoom();
+    void dropConnection();
+    void handleWake();
+    void updateRejoin();
+    void failRejoin();
     std::vector<std::string> relayUrls(Backend b) const;
     void reportError(const std::string& msg);
 };

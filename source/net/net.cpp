@@ -18,6 +18,9 @@ namespace {
 constexpr const char* APP_ID = "glimmerdeep-roguelike-v2"; // MultiplayerSystem.ts APP_ID
 constexpr int64_t HEARTBEAT_INTERVAL_MS = 3000;
 constexpr int64_t PEER_STALE_TIMEOUT_MS = 12000;
+constexpr int64_t REJOIN_RETRY_MS = 3000;
+constexpr int64_t REJOIN_START_WAIT_MS = 15000;
+constexpr int64_t REJOIN_GIVE_UP_MS = 60000;
 constexpr const char* DIR = "sdmc:/3ds/glimmerdeep";
 constexpr const char* CFG_PATH = "sdmc:/3ds/glimmerdeep/net.cfg";
 constexpr const char* LOG_PATH = "sdmc:/3ds/glimmerdeep/net.log";
@@ -69,6 +72,15 @@ std::string pickRandomPalette(const std::vector<std::string>& used) {
 }
 
 } // namespace
+
+// Sleep mode (lid closed) drops the Wi-Fi link and every socket. The hook only records the wake-up; Session::update() reacts on the main thread.
+static volatile bool s_wokeFromSleep = false;
+static aptHookCookie s_aptCookie;
+static bool s_aptHooked = false;
+
+static void aptSleepHook(APT_HookType hook, void*) {
+    if (hook == APTHOOK_ONWAKEUP) s_wokeFromSleep = true;
+}
 
 int paletteCount() { return 8; }
 const char* paletteId(int i) { return PALETTES[((i % 8) + 8) % 8]; }
@@ -221,12 +233,20 @@ bool Session::ensureStarted() {
     }
     localUid = client_->userId();
     started_ = true;
+    if (!s_aptHooked) {
+        aptHook(&s_aptCookie, aptSleepHook, nullptr);
+        s_aptHooked = true;
+    }
     log("wiistero ready in %d ms, uid %.10s, %zu relays, CA bundle %zu bytes, heap in use %d KiB", (int)(nowMs() - initT0), localUid.c_str(), cfg.relay.urls.size(), cfg.tls.caBundlePem.size(), (int)(mallinfo().uordblks / 1024));
     return true;
 }
 
 void Session::shutdown() {
     disconnect();
+    if (s_aptHooked) {
+        aptUnhook(&s_aptCookie);
+        s_aptHooked = false;
+    }
     if (client_) {
         client_->shutdown();
         client_.reset();
@@ -252,6 +272,7 @@ void Session::clearCallbacks() {
     onPlayAgain = nullptr;
     onChatMessage = nullptr;
     onConnectionError = nullptr;
+    onRejoin = nullptr;
 }
 
 void Session::teardownRoom() {
@@ -273,6 +294,7 @@ void Session::teardownRoom() {
 }
 
 void Session::disconnect() {
+    rejoining_ = false;
     teardownRoom();
     players.clear();
     mode = Mode::solo;
@@ -346,6 +368,7 @@ void Session::switchBackend(Backend b) {
 void Session::reportError(const std::string& msg) {
     connectionError = msg;
     log("error: %s", msg.c_str());
+    if (rejoining_) return; // the rejoin retries and reports once if it gives up
     if (onConnectionError) onConnectionError(msg);
     if (onLobbyUpdate) onLobbyUpdate();
 }
@@ -445,7 +468,96 @@ void Session::setupRoom() {
     }));
 }
 
+// Sleep closes every socket for good: the relay connections and the peer links are dead. Throw the whole Wiistero client away
+// (its last reference releases the SOC service, the next client starts it again); the identity key gives the new client the same user ID.
+void Session::dropConnection() {
+    teardownRoom();
+    players.clear();
+    if (client_) {
+        client_->shutdown();
+        client_.reset();
+    }
+    started_ = false;
+    startFailed_ = false;
+}
+
+void Session::handleWake() {
+    if (mode == Mode::solo || inviteCode.empty() || (!room_ && !rejoining_)) {
+        if (client_) dropConnection(); // idle client: its sockets are dead too, so the next room gets a fresh one
+        return;
+    }
+    log("woke from sleep, rejoining gd-%s", inviteCode.c_str());
+    const bool wasHost = rejoining_ ? rejoinHost_ : mode == Mode::host;
+    const bool alone = !rejoining_ && players.size() <= 1;
+    const bool keepHosting = rejoining_ && rejoinAsHost_;
+    dropConnection();
+    rejoinCode_ = inviteCode;
+    rejoinHost_ = wasHost;
+    rejoinAsHost_ = wasHost && (alone || keepHosting);
+    mode = rejoinAsHost_ ? Mode::host : Mode::client;
+    connectionError.clear();
+    rejoining_ = true;
+    rejoinNextTryMs_ = nowMs();
+    rejoinGiveUpMs_ = rejoinNextTryMs_ + REJOIN_GIVE_UP_MS;
+    rejoinStartWaitMs_ = 0;
+    if (onRejoin) onRejoin(false);
+}
+
+void Session::failRejoin() {
+    log("rejoin failed");
+    rejoining_ = false;
+    teardownRoom();
+    connectionError = "Could not rejoin the room";
+    if (onRejoin) onRejoin(true);
+    if (onLobbyUpdate) onLobbyUpdate();
+}
+
+// Rejoins the room with the same user ID: the host sees the same uid come back and sends the saved player (`start` with restorePlayer)
+void Session::updateRejoin() {
+    if (!rejoining_) return;
+    const int64_t now = nowMs();
+    if (room_) {
+        if (now < rejoinStartWaitMs_) return;
+        if (rejoinHost_ && !rejoinAsHost_) {
+            // Nobody took the room over: host it again
+            rejoinAsHost_ = true;
+            dropConnection();
+            mode = Mode::host;
+            rejoinNextTryMs_ = now;
+            return;
+        }
+        // Joined but no host answered: start over while there is time (the network may have come back late)
+        if (now >= rejoinGiveUpMs_) {
+            failRejoin();
+            return;
+        }
+        dropConnection();
+        rejoinNextTryMs_ = now;
+        return;
+    }
+    if (now >= rejoinGiveUpMs_) {
+        failRejoin();
+        return;
+    }
+    if (now < rejoinNextTryMs_) return;
+    rejoinNextTryMs_ = now + REJOIN_RETRY_MS;
+    startFailed_ = false;
+    connectRoom(rejoinCode_, rejoinAsHost_);
+    if (!room_) return;
+    if (rejoinAsHost_) {
+        rejoining_ = false;
+        if (onLobbyUpdate) onLobbyUpdate();
+    } else {
+        rejoinStartWaitMs_ = now + REJOIN_START_WAIT_MS;
+    }
+}
+
 void Session::update() {
+    if (s_wokeFromSleep) {
+        s_wokeFromSleep = false;
+        handleWake();
+    }
+    updateRejoin();
     if (client_) client_->update();
 
     if (room_ && mode != Mode::solo && nowMs() >= nextHeartbeatMs_) {
@@ -581,6 +693,7 @@ void Session::dispatch(int ch, const Json& data, const std::string& from, bool v
                 const Json* restore = data.has("restorePlayer") ? &data.get("restorePlayer") : nullptr;
                 onGameStart((uint32_t)data.get("seed").asInt(0), (int)data.get("levelIndex").asInt(0), restore);
             }
+            rejoining_ = false;
             break;
         case CH_PSTATE:
             if (onRemotePlayerState) onRemotePlayerState(data, from);
@@ -619,6 +732,7 @@ void Session::dispatch(int ch, const Json& data, const std::string& from, bool v
 void Session::handleLobby(const Json& info, const std::string& from) {
     lastSeen_[from] = nowMs();
     if (from == localPeerId) return;
+    if (rejoining_ && !runActive) rejoining_ = false; // back in the lobby: the host answered
     if ((int)players.size() >= MAX_PLAYERS && !findPlayer(from)) return;
     LobbyPlayer full = lobbyFrom(info, from);
     LobbyPlayer* existing = findPlayer(from);

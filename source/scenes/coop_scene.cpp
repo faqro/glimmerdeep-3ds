@@ -238,7 +238,9 @@ void redrawLobbyTop() {
         row += 3;
     }
     const int n = (int)g_net.players.size();
-    if (!g_net.connectionError.empty() && n <= 1) {
+    if (g_net.rejoining()) {
+        Gfx::drawTextCentered(false, 18, "Reconnecting to party...", Gfx::COL_YELLOW);
+    } else if (!g_net.connectionError.empty() && n <= 1) {
         Gfx::drawTextCentered(false, 18, g_net.connectionError.substr(0, 31).c_str(), Gfx::COL_ROSE);
     } else if (g_net.mode == Net::Mode::host) {
         if (allReady()) std::snprintf(buf, sizeof(buf), "%d/4 Adventurers Ready", n);
@@ -305,9 +307,15 @@ void lobbySceneEnter() {
     s_timedOut = false;
     s_notice[0] = '\0';
     s_initialBackend = g_net.backend;
+    g_net.runActive = false;
     g_net.onLobbyUpdate = [] { s_dirty = true; };
     g_net.onConnectionError = [](const std::string&) { s_dirty = true; };
-    g_net.onHostMigrated = [](const std::string&, bool isLocalNewHost) {
+    g_net.onRejoin = [](bool failed) {
+        s_ready = false;
+        s_dirty = true;
+        if (failed) s_timedOut = true;
+        notice(failed ? "COULD NOT RECONNECT" : "RECONNECTING...");
+    };    g_net.onHostMigrated = [](const std::string&, bool isLocalNewHost) {
         if (isLocalNewHost) s_ready = true;
         notice(isLocalNewHost ? "HOST LEFT - YOU ARE NOW HOST!" : "HOST MIGRATED");
     };
@@ -324,7 +332,7 @@ void lobbySceneUpdate() {
         s_notice[0] = '\0';
         s_dirty = true;
     }
-    if (g_net.players.size() <= 1) {
+    if (g_net.players.size() <= 1 && !g_net.rejoining()) {
         // Like the Phaser lobby, both signaling backends get a turn: a backend whose relays all fail is dropped after 3 s, otherwise a client
         // that finds no host within 10 s tries the other one for 10 s, then returns to the configured backend and reports the failure
         const bool failedEarly = !g_net.connectionError.empty() && g_net.relayCount() == 0 && s_ageMs - s_phaseStartMs > 3000;

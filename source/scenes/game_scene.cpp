@@ -56,6 +56,11 @@ struct SummonedSkeleton {
     int16_t hitFlashMs = 0;
     int8_t formationIndex = 0;
     bool flipX = false;
+    // Cached BFS waypoint (Phaser repaths every frame; this keeps it cheap on the 3DS)
+    int16_t pathTimerMs = 0;
+    int16_t pathGoalX = 0, pathGoalY = 0;
+    int16_t pathWpX = 0, pathWpY = 0;
+    bool pathDirect = true;
 };
 struct DecoyPlush {
     bool active = false;
@@ -210,6 +215,7 @@ static int netUpdateFollowerEnemies(RoomData& r, int dt);
 static void netUpdateSyncedProjectile(Projectile& pr, int dt);
 static bool netHostMayAdvance();
 static void netChangeFloor(int levelIndex, uint32_t seed);
+static bool skWaypoint(const RoomData& r, int fromX, int fromY, int toX, int toY, int& outX, int& outY);
 static void showFloorToast();
 static void triggerStarBomb(int x, int y, bool visualOnly = false);
 static void resetItemRoomState();
@@ -607,6 +613,16 @@ ITCM_CODE static bool isTileSolid(const RoomData& r, int tx, int ty) {
     return s_solidHasBlocks && puzzleBlockSolid(r, tx, ty);
 }
 
+// isTileSolid minus crates: thunder rod, thrust weapons, prism beams and Cloudbreaker pulses only stop at walls, pillars, blocks and room bounds
+static bool isTileSolidNoCrates(const RoomData& r, int tx, int ty) {
+    if (!isTileSolid(r, tx, ty)) return false;
+    if (!crateSolidAt(r, tx, ty)) return true;
+    const int w = r.widthTiles, h = r.heightTiles;
+    if (tx <= 0 || ty <= 0 || tx >= w - 1 || ty >= h - 1) return true;
+    return (r.isTestRoom && tx == TEST_DIVIDER_TX && (ty < 14 || ty > 18)) || bigPillarAt(r, tx, ty) || tutorialPillarAt(r, tx, ty) ||
+           templatePillarAt(r, tx, ty) || puzzleTileSolid(r, tx, ty) || puzzleBlockSolid(r, tx, ty);
+}
+
 // Phaser draw25DWallTile uses a taller wall face when another solid wall tile sits directly below.
 static bool isWallShadeTile(const RoomData& r, int tx, int ty) {
     if (tx < 0 || ty < 0 || tx >= r.widthTiles || ty >= r.heightTiles) return false;
@@ -987,35 +1003,37 @@ static void checkDoorTransitions(RoomData& r) {
     const bool gateOpen = areAllLevel7ChambersCleared();
     const int roomW = r.widthTiles * TILE_SIZE, roomH = r.heightTiles * TILE_SIZE;
 
-    struct DoorZone { int x, y, w, h; int tgx, tgy, spX, spY; bool test, tutorialExit; };
+    struct DoorZone { int x, y, w, h; int tgx, tgy, spX, spY; bool test, tutorialExit; int dir; }; // dir: 0 north, 1 south, 2 east, 3 west
     DoorZone zones[12];
     int zc = 0;
-    auto add = [&](int x, int y, int w, int h, int tgx, int tgy, int spX, int spY, bool test, bool tutExit) {
-        if (zc < 12) zones[zc++] = { x, y, w, h, tgx, tgy, spX, spY, test, tutExit };
+    auto add = [&](int x, int y, int w, int h, int tgx, int tgy, int spX, int spY, bool test, bool tutExit, int dir) {
+        if (zc < 12) zones[zc++] = { x, y, w, h, tgx, tgy, spX, spY, test, tutExit, dir };
     };
     const int gx = s_player.gx, gy = s_player.gy;
 
     if (r.isTestRoom) {
-        add(8, TEST_EXIT_TY * TILE_SIZE + 8, 16, 18, 0, 0, 0, 0, true, false);
+        add(8, TEST_EXIT_TY * TILE_SIZE + 8, 16, 18, 0, 0, 0, 0, true, false, 3);
     } else if (r.hallwayDoorCount > 0) {
         for (int i = 0; i < r.hallwayDoorCount; i++) {
             const auto& hd = r.hallwayDoors[i];
             if (hd.isBossGate && !gateOpen) continue;
             bool vert = hd.dir == 0 || hd.dir == 1;
-            add(hd.tx * TILE_SIZE + 8, hd.ty * TILE_SIZE + 8, vert ? 18 : 16, vert ? 16 : 18, hd.targetGx, hd.targetGy, hd.spawnX, hd.spawnY, false, false);
+            add(hd.tx * TILE_SIZE + 8, hd.ty * TILE_SIZE + 8, vert ? 18 : 16, vert ? 16 : 18, hd.targetGx, hd.targetGy, hd.spawnX, hd.spawnY, false, false, hd.dir);
         }
     } else {
-        if (r.connN || (r.secretN && r.secretRevealed)) add(88, 8, 18, 16, gx, gy - 1, 88, 152, false, false);
-        if (r.connS || (r.secretS && r.secretRevealed)) add(88, roomH - 8, 18, 16, gx, gy + 1, 88, 24, false, false);
-        if (r.connW || (r.secretW && r.secretRevealed)) add(8, 88, 16, 18, gx - 1, gy, 152, 88, false, false);
-        if (r.connE || (r.secretE && r.secretRevealed)) add(roomW - 8, 88, 16, 18, gx + 1, gy, 24, 88, false, false);
-        if (r.tutorialSkipDoor) add(8, 88, 16, 18, 0, 0, 0, 0, false, true);
-        if (r.tutorialExitDoor) add(roomW - 8, 88, 16, 18, 0, 0, 0, 0, false, true);
+        if (r.connN || (r.secretN && r.secretRevealed)) add(88, 8, 18, 16, gx, gy - 1, 88, 152, false, false, 0);
+        if (r.connS || (r.secretS && r.secretRevealed)) add(88, roomH - 8, 18, 16, gx, gy + 1, 88, 24, false, false, 1);
+        if (r.connW || (r.secretW && r.secretRevealed)) add(8, 88, 16, 18, gx - 1, gy, 152, 88, false, false, 3);
+        if (r.connE || (r.secretE && r.secretRevealed)) add(roomW - 8, 88, 16, 18, gx + 1, gy, 24, 88, false, false, 2);
+        if (r.tutorialSkipDoor) add(8, 88, 16, 18, 0, 0, 0, 0, false, true, 3);
+        if (r.tutorialExitDoor) add(roomW - 8, 88, 16, 18, 0, 0, 0, 0, false, true, 2);
     }
 
     for (int i = 0; i < zc; i++) {
         const DoorZone& d = zones[i];
         if (px < d.x - d.w / 2 || px > d.x + d.w / 2 || py < d.y - d.h / 2 || py > d.y + d.h / 2) continue;
+        // Only the half of the one-tile gap facing away from the room transfers (the player must reach the arrow)
+        if ((d.dir == 0 && py > d.y) || (d.dir == 1 && py < d.y) || (d.dir == 2 && px < d.x) || (d.dir == 3 && px > d.x)) continue;
         if (d.test) {
             generateFloor(s_floor, 0, getDailySeed(0));
             s_dailyRun = true;
@@ -1609,6 +1627,105 @@ static void renderSlashFx(const SlashFx& f, int sx, int sy) {
 
 #include "game_net.inc"
 
+// Summoned skeleton pathing (Phaser hasClearSkeletonLine / getSkeletonPathWaypoint): straight line when it is clear of walls, crates,
+// push blocks and hazards, otherwise an 8-direction BFS on the 16px tile grid with hazards treated as blocked.
+static bool skHazardNear(int x, int y, int rad) {
+    for (int i = 0; i < s_wHazardCount; i++) {
+        if (std::abs(x - s_wHazards[i].x) < rad && std::abs(y - s_wHazards[i].y) < rad) return true;
+    }
+    return false;
+}
+
+static bool skClearLine(const RoomData& r, int x1, int y1, int x2, int y2, bool avoidHazards) {
+    if (avoidHazards && skHazardNear(x2, y2, 11)) return false;
+    const int dx = x2 - x1, dy = y2 - y1;
+    const int dist = iSqrt32(dx * dx + dy * dy);
+    if (dist <= 6) return true;
+    const int steps = (dist + 5) / 6;
+    const int maxX = r.widthTiles * TILE_SIZE - 20, maxY = r.heightTiles * TILE_SIZE - 20;
+    for (int s = 1; s < steps; s++) {
+        const int px = x1 + (dx * s) / steps, py = y1 + (dy * s) / steps;
+        if (px < 20 || px > maxX || py < 20 || py > maxY) return false;
+        if (wSolidMargin(r, px, py, 3)) return false;
+        if (avoidHazards && skHazardNear(px, py, 11)) return false;
+    }
+    return true;
+}
+
+// Waypoint towards (toX, toY); returns true when it is simply the target (clear line)
+static bool skWaypoint(const RoomData& r, int fromX, int fromY, int toX, int toY, int& outX, int& outY) {
+    outX = toX;
+    outY = toY;
+    if (skClearLine(r, fromX, fromY, toX, toY, true)) return true;
+
+    const int cols = std::min<int>(r.widthTiles, SOLID_MAX_DIM), rows = std::min<int>(r.heightTiles, SOLID_MAX_DIM);
+    static uint8_t blocked[SOLID_MAX_DIM * SOLID_MAX_DIM];
+    static int16_t parent[SOLID_MAX_DIM * SOLID_MAX_DIM];
+    static int16_t queue[SOLID_MAX_DIM * SOLID_MAX_DIM];
+    for (int ty = 0; ty < rows; ty++) {
+        for (int tx = 0; tx < cols; tx++) {
+            blocked[ty * cols + tx] = (tx == 0 || ty == 0 || tx == cols - 1 || ty == rows - 1 || isTileSolid(r, tx, ty)) ? 1 : 0;
+            parent[ty * cols + tx] = -1;
+        }
+    }
+    for (int i = 0; i < s_wHazardCount; i++) {
+        const int tx = clampInt(s_wHazards[i].x / TILE_SIZE, 0, cols - 1), ty = clampInt(s_wHazards[i].y / TILE_SIZE, 0, rows - 1);
+        blocked[ty * cols + tx] = 1;
+    }
+    const int sx = clampInt(fromX / TILE_SIZE, 1, cols - 2), sy = clampInt(fromY / TILE_SIZE, 1, rows - 2);
+    const int gx = clampInt(toX / TILE_SIZE, 1, cols - 2), gy = clampInt(toY / TILE_SIZE, 1, rows - 2);
+    if (sx == gx && sy == gy) return true;
+
+    static const int8_t dirs[8][2] = { {1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1} };
+    const int startIdx = sy * cols + sx, goalIdx = gy * cols + gx;
+    parent[startIdx] = (int16_t)startIdx;
+    int head = 0, tail = 0;
+    queue[tail++] = (int16_t)startIdx;
+    int bestIdx = startIdx, bestDist = std::abs(sx - gx) + std::abs(sy - gy);
+    bool found = false;
+    while (head < tail) {
+        const int cur = queue[head++];
+        if (cur == goalIdx) { found = true; break; }
+        const int cx = cur % cols, cy = cur / cols;
+        for (const auto& d : dirs) {
+            const int nx = cx + d[0], ny = cy + d[1];
+            if (nx < 1 || nx > cols - 2 || ny < 1 || ny > rows - 2) continue;
+            const int nIdx = ny * cols + nx;
+            if (blocked[nIdx] || parent[nIdx] != -1) continue;
+            if (d[0] != 0 && d[1] != 0 && (blocked[cy * cols + nx] || blocked[ny * cols + cx])) continue;
+            parent[nIdx] = (int16_t)cur;
+            queue[tail++] = (int16_t)nIdx;
+            const int h = std::abs(nx - gx) + std::abs(ny - gy);
+            if (h < bestDist) { bestDist = h; bestIdx = nIdx; }
+        }
+    }
+    int trace = found ? goalIdx : bestIdx;
+    if (trace == startIdx) {
+        outX = fromX;
+        outY = fromY;
+        return false;
+    }
+    while (parent[trace] != startIdx && parent[trace] != -1) trace = parent[trace];
+    outX = (trace % cols) * TILE_SIZE + 8;
+    outY = (trace / cols) * TILE_SIZE + 8;
+    return false;
+}
+
+static void skPathTo(SummonedSkeleton& sk, const RoomData& r, int dtMs, int toX, int toY, int& wpX, int& wpY) {
+    sk.pathTimerMs -= (int16_t)dtMs;
+    if (sk.pathTimerMs <= 0 || std::abs(sk.pathGoalX - toX) > 12 || std::abs(sk.pathGoalY - toY) > 12) {
+        sk.pathTimerMs = 150;
+        sk.pathGoalX = (int16_t)toX;
+        sk.pathGoalY = (int16_t)toY;
+        int ox, oy;
+        sk.pathDirect = skWaypoint(r, toInt(sk.xFx), toInt(sk.yFx), toX, toY, ox, oy);
+        sk.pathWpX = (int16_t)ox;
+        sk.pathWpY = (int16_t)oy;
+    }
+    wpX = sk.pathDirect ? toX : sk.pathWpX;
+    wpY = sk.pathDirect ? toY : sk.pathWpY;
+}
+
 static void showFloorToast() {
     if (s_isTutorial) {
         showToast("Tutorial: Learn the ropes of Glimmerdeep!", Gfx::COL_MINT);
@@ -1857,8 +1974,9 @@ static void gameSceneEnterImpl(bool tutorial, uint32_t seed, int levelIndex, boo
     Fx::startRun(multiplayer ? std::max(2, (int)Net::g_net.players.size()) : 0);
     s_mpEnding = false;
     s_remote.clear();
-    s_mpFloorSeed = seed;
-    s_mpPstateMs = s_mpRsyncMs = 0;
+    s_netDisconnected.clear();
+    s_netRestartPending = false;
+    s_mpFloorSeed = seed;    s_mpPstateMs = s_mpRsyncMs = 0;
     s_mpWsyncMs = 0;
     s_netWasAuthority = true;
     netResetTargets();
@@ -2440,8 +2558,10 @@ void gameSceneUpdate() {
                 int desY = clampInt(ne.y + toInt(fxSin(flankAng) * 11), 22, maxSkY);
                 int16_t atkAng = fxAtan2(toFx(ne.y - sy), toFx(ne.x - sx));
                 sk.flipX = (ne.x < sx);
-                if (bestDistSq > 12 * 12 && iDistSq(desX - sx, desY - sy) > 2 * 2) {
-                    int16_t moveAng = fxAtan2(toFx(desY - sy), toFx(desX - sx));
+                int wpX, wpY;
+                skPathTo(sk, r, DT_MS, desX, desY, wpX, wpY);
+                if (bestDistSq > 12 * 12 && iDistSq(wpX - sx, wpY - sy) > 2 * 2) {
+                    int16_t moveAng = fxAtan2(toFx(wpY - sy), toFx(wpX - sx));
                     fx32 spdFx = (FX_ONE * 72) / 60;
                     vxFx = fxMul(fxCos(moveAng), spdFx);
                     vyFx = fxMul(fxSin(moveAng), spdFx);
@@ -2458,14 +2578,18 @@ void gameSceneUpdate() {
                 int desY = clampInt(ppy + toInt(fxSin(orbitAng) * 18), 22, maxSkY);
                 int dSq = iDistSq(desX - sx, desY - sy);
                 if (dSq > 6 * 6) {
-                    int16_t moveAng = fxAtan2(toFx(desY - sy), toFx(desX - sx));
-                    sk.flipX = (desX < sx);
-                    int dist = iSqrt32(dSq);
-                    int spd = 38 + (dist * 14) / 10;
-                    if (spd > 86) spd = 86;
-                    fx32 spdFx = (FX_ONE * spd) / 60;
-                    vxFx = fxMul(fxCos(moveAng), spdFx);
-                    vyFx = fxMul(fxSin(moveAng), spdFx);
+                    int wpX, wpY;
+                    skPathTo(sk, r, DT_MS, desX, desY, wpX, wpY);
+                    if (iDistSq(wpX - sx, wpY - sy) > 2 * 2) {
+                        int16_t moveAng = fxAtan2(toFx(wpY - sy), toFx(wpX - sx));
+                        sk.flipX = (wpX < sx);
+                        int dist = iSqrt32(dSq);
+                        int spd = 38 + (dist * 14) / 10;
+                        if (spd > 86) spd = 86;
+                        fx32 spdFx = (FX_ONE * spd) / 60;
+                        vxFx = fxMul(fxCos(moveAng), spdFx);
+                        vyFx = fxMul(fxSin(moveAng), spdFx);
+                    }
                 }
             }
 
@@ -2482,6 +2606,14 @@ void gameSceneUpdate() {
                     vxFx += fxMul(fxCos(pushAng), pushSpd);
                     vyFx += fxMul(fxSin(pushAng), pushSpd);
                 }
+            }
+
+            if (s_wHazardCount > 0 && (vxFx != 0 || vyFx != 0) && !skHazardNear(sx, sy, 10)) {
+                const int probeX = sx + (vxFx > 0 ? 6 : (vxFx < 0 ? -6 : 0));
+                const int probeY = sy + (vyFx > 0 ? 6 : (vyFx < 0 ? -6 : 0));
+                if (vxFx != 0 && skHazardNear(probeX, sy, 10)) vxFx = 0;
+                if (vyFx != 0 && skHazardNear(sx, probeY, 10)) vyFx = 0;
+                if (vxFx != 0 && vyFx != 0 && skHazardNear(probeX, probeY, 10)) { vxFx = 0; vyFx = 0; }
             }
 
             fx32 nxFx = sk.xFx + vxFx;
