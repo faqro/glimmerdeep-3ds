@@ -204,6 +204,17 @@ static void netTagLoot(RoomData& r, LootSpawn& l) {
     Net::g_net.broadcastInteract(j);
 }
 
+// Items held by the other known players (from their last state broadcast)
+static int netCountRemoteHeldItems() {
+    int n = 0;
+    for (const auto& kv : s_remote) {
+        for (const NJson& it : kv.second.raw.get("inventory").items()) {
+            if (!it.get("id").asString("").empty()) n++;
+        }
+    }
+    return n;
+}
+
 static void netOnLootPickup(RoomData& r, const LootSpawn& l) {
     if (!netActive() || !l.uid[0]) return;
     Net::g_net.log("send pickup %s", l.uid);

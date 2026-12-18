@@ -182,6 +182,7 @@ static bool s_consumableShot = false; // consumable projectiles ignore wild_magi
 // Co-op hooks (game_net.inc)
 static bool netActive();
 static bool netIsRoomAuthority();
+static int netCountRemoteHeldItems();
 static void netTagLoot(RoomData& r, LootSpawn& l);
 static void netOnLootPickup(RoomData& r, const LootSpawn& l);
 static void netOnCrateBroken(RoomData& r, int cx, int cy);
@@ -282,6 +283,7 @@ static bool s_grappleWallHit = false;
 static int s_voidRiftMs = 0;
 static int s_voidRiftX = 0, s_voidRiftY = 0, s_voidRiftRadius = 15;
 static uint32_t s_frame = 0;
+static int s_bossSupplyMs = 0;
 static uint32_t s_lastSaveFrame = 0;
 // Phaser delta at 60 Hz averages 16.67 ms: the DS (60 fps frames) ticks timers with the same 17/17/16 cadence as enemies
 static inline int frameDtMs() { return (s_frame % 3 == 2) ? 16 : 17; }
@@ -2049,6 +2051,9 @@ static void updatePlayerMotion(RoomData& r) {
 
 static void gameSceneEnterImpl(bool tutorial, uint32_t seed, int levelIndex, bool multiplayer) {
     s_mp = multiplayer;
+    s_timeWarpMs = 0;
+    s_bossSupplyMs = 0;
+    s_warpVig = 0;
     Fx::startRun(multiplayer ? std::max(2, (int)Net::g_net.players.size()) : 0);
     s_mpEnding = false;
     s_remote.clear();
@@ -2612,6 +2617,7 @@ void gameSceneUpdate() {
         bossFrameUpdate(r, PROJ_DT);
         aliveCount = updateRoomEnemies(r);
     }
+    updateBossSupplyDrops(r, DT_MS);
 
     // Update summoned skeletons (Black Staff)
     {
