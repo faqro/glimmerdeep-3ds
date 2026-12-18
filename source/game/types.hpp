@@ -225,6 +225,7 @@ struct RoomData {
     bool secretRevealed = false;
     bool bossDefeated = false;
     bool healingUsed = false;
+    bool chamberShrine = false; // floor 7 chest chambers also hold a healing shrine (uses healingUsed)
     uint8_t merchantId = 0; // which of the 5 merchants (Mimi, Bram, Odette, Gus, Pip) runs this shop
     bool eventUsed = false;
     bool anvilWall = false; // this room's secret door leads to the anvil room: reinforced block, opens once the floor boss is defeated
