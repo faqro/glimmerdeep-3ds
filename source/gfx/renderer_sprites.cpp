@@ -292,6 +292,34 @@ void Renderer::drawTopSolid(float x, float y, float w, float h, uint32_t rgb24, 
     if (q) q->add = additive ? 1 : 0;
 }
 
+void Renderer::drawTopSpawnPlatform(int x, int y, int levelIndex) {
+    if (levelIndex < 1 || levelIndex > 6) return;
+    const Cell c = { (uint16_t)(256 + ((levelIndex - 1) % 4) * 60), (uint16_t)(320 + ((levelIndex - 1) / 4) * 40), 58, 38 };
+    push(false, c, (float)x, (float)(y + 8), 58.0f, 38.0f, 0.0f, 0xFFFFFF, 255, false, false, 1000, 2); // Phaser depth 1: right above the floor tiles
+}
+
+void Renderer::drawTopStone(int x, int y, bool altar, int levelIndex, bool dim) {
+    SpriteFx fx;
+    fx.blend = dim;
+    fx.depth = 6000;
+    const int lvl = std::max(0, std::min(levelIndex, 6));
+    emitCell(x, y, Cell{ (uint16_t)(256 + lvl * 16), (uint16_t)(432 + (altar ? 32 : 0)), 16, 32 }, fx, tintRgb_, false, 1);
+}
+
+void Renderer::drawTopMerchant(int x, int y, int envIdx, int merchantId) {
+    SpriteFx fx;
+    fx.depth = envDepth(envIdx, y);
+    const int id = std::max(0, std::min(merchantId, 4));
+    emitCell(x, y, Cell{ (uint16_t)(384 + id * 16), 432, 16, 32 }, fx, tintRgb_, false, 1);
+}
+
+void Renderer::drawTopDeco(int x, int y, int levelIndex) {
+    if (levelIndex < 1 || levelIndex > 5) return;
+    SpriteFx fx;
+    fx.depth = 4000;
+    emitCell(x, y, Cell{ (uint16_t)(256 + (levelIndex - 1) * 16), 400, 16, 16 }, fx, tintRgb_, false, 1);
+}
+
 void Renderer::drawTopRainSplash(int x, int y, int t256, uint32_t rgb24, int alpha) {
     if (alpha <= 0) return;
     const int f = std::min(3, std::max(0, t256 * 4 / 256));

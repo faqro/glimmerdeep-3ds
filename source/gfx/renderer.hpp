@@ -142,6 +142,14 @@ public:
     // Flat coloured rectangle centred on (x, y), optionally rotated (brads) / additive: rain, wind streaks, sconces.
     // `prio` overrides the layer (0..3, see wallPrio) so an effect attached to an actor can walk behind walls with it; -1 = from depth.
     void drawTopSolid(float x, float y, float w, float h, uint32_t rgb24, int alpha, int depth, int16_t angle = 0, bool additive = false, int prio = -1);
+    // Start-room stone slab of floors 2-6 (levelIndex 1..5); x,y = centre of its top face, the front face and steps hang below it
+    void drawTopSpawnPlatform(int x, int y, int levelIndex);
+    // Floor-themed replacement of the mushroom prop on floors 2-6 (levelIndex 1..5), same size and depth as the mushroom
+    void drawTopDeco(int x, int y, int levelIndex);
+    // Merchant 0..4 (Mimi, Bram, Odette, Gus, Pip); envIdx = obj_merchant (depth)
+    void drawTopMerchant(int x, int y, int envIdx, int merchantId);
+    // Floor-themed healing shrine / event altar (levelIndex 0..6, clamped); dim = used (50% blend)
+    void drawTopStone(int x, int y, bool altar, int levelIndex, bool dim);
     // Rain splash ring, t256 = 0..255 over its life (4 pre-drawn ellipse sizes), same tint / alpha rules as above.
     void drawTopRainSplash(int x, int y, int t256, uint32_t rgb24, int alpha);
     // particle_star / particle_spark with alpha, scale (256 = 1x) and optional additive blending (fireflies, embers).
@@ -208,7 +216,7 @@ private:
     bool roomDirty_ = true;
 
     uint8_t roomTiles_[ROOM_MAX * ROOM_MAX];
-    uint16_t roomPal_[21];
+    uint16_t roomPal_[23];
 
     C3D_RenderTarget* topTarget_ = nullptr;
     C3D_RenderTarget* botTarget_ = nullptr;

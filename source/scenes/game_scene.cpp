@@ -285,6 +285,12 @@ static uint32_t s_frame = 0;
 static uint32_t s_lastSaveFrame = 0;
 // Phaser delta at 60 Hz averages 16.67 ms: the DS (60 fps frames) ticks timers with the same 17/17/16 cadence as enemies
 static inline int frameDtMs() { return (s_frame % 3 == 2) ? 16 : 17; }
+// Pocket Watch: while above 0, enemies, bosses and every projectile run at quarter speed (real-time timer)
+static int s_timeWarpMs = 0;
+static int s_warpVig = 0; // screen-edge vignette strength 0..256 (fades in over ~0.25 s, out over ~0.5 s)
+static uint32_t s_fxClockMs = 0; // ambient-visual clock: runs at quarter rate while the Pocket Watch is active
+static inline int warpDt(int dt) { return s_timeWarpMs > 0 ? (dt + (int)(s_frame & 3)) / 4 : dt; }
+static inline int32_t warpVel(int32_t v) { return s_timeWarpMs > 0 ? v / 4 : v; }
 static char s_prompt[48] = "";
 static char s_toast[96] = "";
 static Gfx::TextColor s_toastCol = Gfx::COL_MINT;
@@ -497,15 +503,16 @@ static void spawnSlimeDropParticle(int x, int y) {
     emitParticle(x + (int)(partRand() % 11u) - 5, y + (int)(partRand() % 7u) - 2, 0, 5 + (int)(partRand() % 5u), 260 + (int)(partRand() % 121u), kCol[partRand() % 3u], false, true);
 }
 
-// Red embers shed by a burning player: fly up within a 120 degree arc (+/-60 from straight up) over 240..360ms.
-static void spawnPlayerBurnParticles(int x, int y, int count) {
+// Red embers shed by a burning player (green for acid burns; the 2-ember per-second burst uses one colour): fly up within a 120 degree arc (+/-60 from straight up) over 240..360ms.
+static void spawnPlayerBurnParticles(int x, int y, int count, bool acid = false) {
+    static constexpr uint32_t kAcidEmbers[4] = { 0x65a30d, 0x84cc16, 0xa6ff4d, 0xd9f99d };
     constexpr int kUp = BRAD_FULL * 3 / 4;
     constexpr int kHalfArc = BRAD_FULL / 6; // 60 degrees
     for (int i = 0; i < count; i++) {
         const int16_t ang = (int16_t)(kUp + (int)(partRand() % (2u * kHalfArc + 1u)) - kHalfArc);
         const int dist = 10 + (int)(partRand() % 9u);
         emitParticle(x + (int)(partRand() % 9u) - 4, y + (int)(partRand() % 7u) - 3, toInt(fxCos(ang) * dist), toInt(fxSin(ang) * dist),
-                     240 + (int)(partRand() % 121u), 0xff2a1a, (i & 1) == 0);
+                     240 + (int)(partRand() % 121u), acid ? (count > 1 ? 0x9ef01au : kAcidEmbers[partRand() % 4u]) : 0xff2a1a, (i & 1) == 0);
     }
 }
 
@@ -800,8 +807,39 @@ static void resetTransientEffects() {
     weaponsResetState();
 }
 
+// Set when a floor starts: the next enterRoomPx is the initial spawn, where online players are spread around the spawn point
+static bool s_initialSpawnPending = false;
+
+// 1 player stands on the spawn point; 2+ players: slot 0 above, 1 below, 2 left, 3 right (slots ordered by joinedAt, then peerId)
+static void initialSpawnOffset(int& dx, int& dy) {
+    dx = dy = 0;
+    std::vector<const Net::LobbyPlayer*> ordered;
+    for (const auto& p : Net::g_net.players) ordered.push_back(&p);
+    if (ordered.size() <= 1) return;
+    std::sort(ordered.begin(), ordered.end(), [](const Net::LobbyPlayer* a, const Net::LobbyPlayer* b) {
+        return a->joinedAt != b->joinedAt ? a->joinedAt < b->joinedAt : a->peerId < b->peerId;
+    });
+    int slot = 0;
+    for (size_t i = 0; i < ordered.size(); i++) {
+        if (ordered[i]->peerId == Net::g_net.localPeerId) { slot = (int)i; break; }
+    }
+    static constexpr int8_t kOff[4][2] = { {0, -10}, {0, 10}, {-10, 0}, {10, 0} };
+    dx = kOff[std::min(slot, 3)][0];
+    dy = kOff[std::min(slot, 3)][1];
+}
+
 static void enterRoomPx(int gx, int gy, int spawnX, int spawnY) {
     s_solidRoom = nullptr;
+    int playerX = spawnX, playerY = spawnY;
+    if (s_initialSpawnPending) {
+        s_initialSpawnPending = false;
+        if (netActive()) {
+            int dx, dy;
+            initialSpawnOffset(dx, dy);
+            playerX += dx;
+            playerY += dy;
+        }
+    }
     // Pending journal progress is written here (room changes already hitch), but at most every 30 s: an SD / EEPROM / flash write
     // blocks for 80 ms .. 1 s on real hardware. Pausing, run end and scene changes always flush.
     if (s_frame - s_lastSaveFrame >= 1800) {
@@ -810,8 +848,8 @@ static void enterRoomPx(int gx, int gy, int spawnX, int spawnY) {
     }
     s_player.gx = (int8_t)gx;
     s_player.gy = (int8_t)gy;
-    s_player.xFx = toFx(spawnX);
-    s_player.yFx = toFx(spawnY);
+    s_player.xFx = toFx(playerX);
+    s_player.yFx = toFx(playerY);
     s_doorCooldownMs = 350;
     s_roomEntryGraceMs = ROOM_ENTRY_GRACE_MS;
     s_player.invulnMs = (int16_t)std::max((int)s_player.invulnMs, ROOM_ENTRY_GRACE_MS);
@@ -985,7 +1023,8 @@ static void advanceFloor() {
         s_l7GateToastShown = false;
         bossOnNewFloor();
     }
-    if (s_floor.levelIndex == 6) enterRoomPx(s_floor.startGx, s_floor.startGy, 36, 72);
+    s_initialSpawnPending = true;
+    if (s_floor.levelIndex == 6) enterRoomPx(s_floor.startGx, s_floor.startGy, 64, 72);
     else enterRoom(s_floor.startGx, s_floor.startGy, 5, 5);
     initFloorWeather();
     showFloorToast();
@@ -1251,7 +1290,7 @@ static void spawnPlayerProj(int16_t ang, int speedPxPerSec, int dmgQ4, int16_t l
     }
 }
 
-namespace { void spawnFireParticles(int x, int y, int count); } // game_weapons.inc
+namespace { void spawnFireParticles(int x, int y, int count, bool acid = false); } // game_weapons.inc
 
 #include "game_items.inc"
 #include "game_weapons.inc"
@@ -1444,10 +1483,40 @@ static void firePlayerAttackImpl() {
     fireEquippedWeapon(s_player.activeSlot, *w, r);
 }
 
+// Auto Aim: the angle of a shot, snapped to the nearest living enemy within +/-11.25 degrees (a 22.5 degree cone) of the aim.
+// The stored aim is never touched.
+static int16_t autoAimAngle(int16_t aim) {
+    if (!g_save.autoAim()) return aim;
+    constexpr int CONE_HALF = BRAD_FULL / 32; // 11.25 degrees
+    const RoomData& r = curRoom();
+    const int px = toInt(s_player.xFx), py = toInt(s_player.yFx);
+    int16_t best = aim;
+    int bestDistSq = 0x7FFFFFFF;
+    for (int i = 0; i < r.enemyCount; i++) {
+        const auto& e = r.enemies[i];
+        if (!e.alive || e.hp <= 0 || e.spawnInMs > 0) continue;
+        const int dx = e.x - px, dy = e.y - py;
+        const int dSq = iDistSq(dx, dy);
+        if (dSq == 0 || dSq >= bestDistSq) continue;
+        const int16_t toEnemy = fxAtan2(dy, dx);
+        int diff = (toEnemy - aim) & (BRAD_FULL - 1);
+        if (diff > BRAD_HALF) diff -= BRAD_FULL;
+        if (std::abs(diff) > CONE_HALF) continue;
+        bestDistSq = dSq;
+        best = toEnemy;
+    }
+    return best;
+}
+
 static void firePlayerAttack() {
     const bool ready = s_player.attackCooldownMs <= 0 && s_player.dodgeMs <= 0;
+    const auto& slot = s_player.inventory[s_player.activeSlot];
+    const bool aimed = ready && slot.category != ItemCategory::consumable && !(!slot.empty() && std::string_view(slot.id) == "wandering_eye");
+    const int16_t realAim = s_player.aimAngle;
+    if (aimed) s_player.aimAngle = autoAimAngle(realAim);
     firePlayerAttackImpl();
     if (ready && s_player.attackCooldownMs > 0) netBroadcastAttack();
+    s_player.aimAngle = realAim; // the shot used the snapped angle; the aim itself (reticle, facing) stays put
 }
 #include "game_world.inc"
 
@@ -1475,7 +1544,7 @@ static void handleInteract() {
     if (worldInteract()) return;
     // 7. Wandering Eye wall break when standing near a cracked wall
     int eyeSlot = hasArtifact(s_player, "wandering_eye");
-    if (eyeSlot >= 0 && isNearClosedSecretWall(px, py)) {
+    if (eyeSlot >= 0 && eyeSlot == s_player.activeSlot && isNearClosedSecretWall(px, py)) {
         useWanderingEyeWallBreak(eyeSlot);
         return;
     }
@@ -1594,10 +1663,17 @@ static void renderSlashFx(const SlashFx& f, int sx, int sy) {
         int elapsed = clampInt(dur - f.timerMs, 0, dur);
         int16_t sweepAng = (int16_t)(f.angle - 2048 + (elapsed * 4096) / dur);
         int16_t rotOff = isScythe ? 8192 : 4096;
-        int radialOff = isGreatsword ? 22 : (isScythe ? 16 : 10);
-        int trailR = isGreatsword ? 44 : (isScythe ? 31 : 21);
+        int radialOff = isGreatsword ? 22 :         (isScythe ? 12 : 10);
+                int trailR = isGreatsword ? 44 : (isScythe ? 35 : 21);
         int wx = sx + toInt(fxCos(sweepAng) * radialOff);
         int wy = sy + toInt(fxSin(sweepAng) * radialOff);
+        if (isScythe) {
+            // pivot is the handle base (6.5, 15) of the 16x16 sprite; the sprite rotates about its centre, so offset the centre to put the base on the radial-offset point
+            const fx32 c = fxCos((int16_t)(sweepAng + rotOff)), s = fxSin((int16_t)(sweepAng + rotOff));
+            const fx32 lx = -9696, ly = 45248; // (-1.5, 7) px * 404/256 in Q12
+            wx -= toInt(fxMul(lx, c) - fxMul(ly, s));
+            wy -= toInt(fxMul(lx, s) + fxMul(ly, c));
+        }
         int swipeScale = isGreatsword ? 500 : (isScythe ? 404 : 294); // ~1.95x (fills 32x32 dbl box without clipping), 1.58x, 1.15x
         Gfx::g_renderer.drawTopItem(wx, wy, Assets::findItemIcon(f.icon), (int16_t)(sweepAng + rotOff), true, swipeScale);
         for (int k = -2; k <= 2; k++) {
@@ -1894,7 +1970,9 @@ static void updatePlayerMotion(RoomData& r) {
     const bool lanceHeld = !s_player.inventory[s_player.activeSlot].empty() && std::string_view(s_player.inventory[s_player.activeSlot].id) == "umbral_lance";
     if (wantDodge && lanceHeld) {
         // The lance replaces the dash: the dash button charges with it
-        if (tryLanceCharge(s_player.aimAngle)) netBroadcastAttack();
+        const int16_t realAim = s_player.aimAngle;
+        if (tryLanceCharge(autoAimAngle(realAim))) netBroadcastAttack();
+        s_player.aimAngle = realAim;
     } else if (wantDodge && s_player.dodgeMs <= 0 && s_player.stamina >= 100) {
         s_player.stamina -= 100;
         s_player.dodgeMs = 200;
@@ -2048,7 +2126,8 @@ static void gameSceneEnterImpl(bool tutorial, uint32_t seed, int levelIndex, boo
         generateFloor(s_floor, levelIndex, seed, multiplayer ? std::max(1, (int)Net::g_net.players.size()) : 1);
         bossOnNewFloor();
         initFloorWeather();
-        if (levelIndex == 6) enterRoomPx(s_floor.startGx, s_floor.startGy, 36, 72);
+        s_initialSpawnPending = true;
+        if (levelIndex == 6) enterRoomPx(s_floor.startGx, s_floor.startGy, 64, 72);
         else enterRoom(s_floor.startGx, s_floor.startGy, 5, 5);
     }
     if (multiplayer) netSetupCallbacks();
@@ -2066,6 +2145,7 @@ void gameSceneEnterMultiplayer(uint32_t seed, int levelIndex) {
 void gameSceneUpdate() {
     s_frame++;
     const int DT_MS = frameDtMs();
+    s_fxClockMs += (uint32_t)warpDt(DT_MS);
     if (s_paused) s_runStartFrame++; // the run timer does not advance while the pause menu is open
     s_player.runElapsedMs = (s_frame - s_runStartFrame) * 50u / 3u;
     netUpdate(DT_MS);
@@ -2414,7 +2494,7 @@ void gameSceneUpdate() {
     }
     for (auto& s : s_slimeSplatters) {
         if (!s.active) continue;
-        s.lifeMs -= DT_MS;
+        s.lifeMs -= warpDt(DT_MS);
         if (s.lifeMs <= 0) { s.active = false; continue; }
         RoomData& rm = curRoom();
         if (s.fromEnemy) {
@@ -2432,7 +2512,7 @@ void gameSceneUpdate() {
     }
     // Floor Weather (Level 1 rain, Level 2 gusts of wind, Level 6 acid rain): game_world.inc
     {
-        bool rainOn = worldUpdateWeather(DT_MS);
+        bool rainOn = worldUpdateWeather(warpDt(DT_MS));
         g_audio.updateAmbient(rainOn, s_hasBuzzingEnemy);
     }
 
@@ -2490,15 +2570,18 @@ void gameSceneUpdate() {
     g_audio.setGrappleReelActive(s_grapplePullMs > 0);
 
     // Update projectiles
+    if (s_timeWarpMs > 0) s_timeWarpMs = std::max(0, s_timeWarpMs - DT_MS);
+    const int PROJ_DT = warpDt(DT_MS);
+    s_eDt = PROJ_DT;
     for (auto& pr : s_projs) {
         if (!pr.active) continue;
         if (!pr.fromPlayer && pr.frozenMs > 0) {
             // Time-frozen: hangs in place, keeps its remaining life, and still hurts on contact
-            pr.frozenMs = (int16_t)std::max(0, pr.frozenMs - DT_MS);
+            pr.frozenMs = (int16_t)std::max(0, pr.frozenMs - PROJ_DT);
             enemyProjContact(pr, r, toInt(pr.xFx), toInt(pr.yFx));
             continue;
         }
-        pr.lifeMs -= DT_MS;
+        pr.lifeMs -= PROJ_DT;
         if (pr.lifeMs <= 0) {
             if (pr.isBomb) {
                 if (pr.visualOnly) triggerStarBomb(toInt(pr.xFx), toInt(pr.yFx), true);
@@ -2511,7 +2594,7 @@ void gameSceneUpdate() {
         }
         if (pr.visualOnly) { netUpdateVisualProjectile(pr, r); continue; }
         if (!pr.fromPlayer) {
-            if (pr.netSynced) netUpdateSyncedProjectile(pr, DT_MS);
+            if (pr.netSynced) netUpdateSyncedProjectile(pr, PROJ_DT);
             else updateEnemyProjectile(pr, r);
             continue;
         }
@@ -2524,9 +2607,9 @@ void gameSceneUpdate() {
     const bool mpFollower = netActive() && !netIsRoomAuthority();
     int aliveCount;
     if (mpFollower) {
-        aliveCount = netUpdateFollowerEnemies(r, DT_MS);
+        aliveCount = netUpdateFollowerEnemies(r, PROJ_DT);
     } else {
-        bossFrameUpdate(r, DT_MS);
+        bossFrameUpdate(r, PROJ_DT);
         aliveCount = updateRoomEnemies(r);
     }
 
@@ -2627,16 +2710,16 @@ void gameSceneUpdate() {
         if (r.type != RoomType::boss) onRoomCleared(); // boss rooms are resolved by bossOnDeath
     }
 
-    updateFireflies(r, DT_MS);
+    updateFireflies(r, warpDt(DT_MS));
     Fx::frameTick();
 
     // Update particles
     for (auto& pt : s_parts) {
         if (!pt.active) continue;
-        pt.lifeMs -= DT_MS;
+        pt.lifeMs -= warpDt(DT_MS);
         if (pt.lifeMs <= 0) { pt.active = false; continue; }
-        pt.xFx += pt.vxFx;
-        pt.yFx += pt.vyFx;
+        pt.xFx += warpVel(pt.vxFx);
+        pt.yFx += warpVel(pt.vyFx);
     }
 
     // Update interaction prompt (Phaser getPromptForActor)
@@ -2659,6 +2742,74 @@ static void fillBossHud(GameHud::View& v) {
         v.bossAccent15 = bd->accent15;
         return;
     }
+}
+
+// Pocket Watch vignette (Phaser vignette_blue + clock face), all queued as top-screen sprites above the world (priority 1, depth 19000+)
+// and below the HUD icons / text. Gradient stops: 0 @0.4375, rgba(40,110,255,.18) @0.98, rgba(50,120,255,.42) @1.274, rgba(120,200,255,.65) @1.42
+// (distance from the centre in half-width units, corner = 1.414); drawn as 16 px cells. The ring, ticks and hand use real time, not the warped clock.
+static void drawTimeWarpVignette() {
+    const int dt = frameDtMs();
+    if (s_timeWarpMs > 0) s_warpVig = std::min(256, s_warpVig + dt * 256 / 250);
+    else s_warpVig = std::max(0, s_warpVig - dt * 256 / 500);
+    if (s_warpVig <= 0) return;
+    const float fade = (float)s_warpVig / 256.0f;
+    const float W = (float)Gfx::TOP_W, H = (float)Gfx::TOP_H;
+    const float hw = W * 0.5f, hh = H * 0.5f;
+    const int cols = (Gfx::TOP_W + 15) / 16, rows = (Gfx::TOP_H + 15) / 16;
+    auto lerp = [](float a, float b, float t) { return a + (b - a) * t; };
+    for (int cy = 0; cy < rows; cy++) {
+        const float y = cy * 16 + 8.0f;
+        const float ey = (y - hh) / hh;
+        for (int cx = 0; cx < cols; cx++) {
+            const float x = cx * 16 + 8.0f;
+            const float ex = (x - hw) / hw;
+            const float d = std::sqrt(ex * ex + ey * ey);
+            if (d <= 0.4375f) continue;
+            float a, r = 40, g = 110, b = 255;
+            if (d < 0.98f) a = 0.18f * (d - 0.4375f) / 0.5425f;
+            else if (d < 1.274f) {
+                const float t = (d - 0.98f) / 0.294f;
+                a = lerp(0.18f, 0.42f, t); r = lerp(40, 50, t); g = lerp(110, 120, t);
+            } else {
+                const float t = std::min(1.0f, (d - 1.274f) / 0.148f);
+                a = lerp(0.42f, 0.65f, t); r = lerp(50, 120, t); g = lerp(120, 200, t);
+            }
+            const int alpha = (int)(a * fade * 255.0f);
+            if (alpha > 0) Gfx::g_renderer.drawTopSolid(x, y, 16.0f, 16.0f, ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b, alpha, 19000, 0, false, 1);
+        }
+    }
+
+    const float R = std::min(W, H) * 0.5f - 3.0f;
+    const float t = (float)(osGetTime() % 3600000ULL) / 1000.0f;
+    constexpr float TAU = 6.28318530718f;
+    // Angles in radians (clockwise from 3 o'clock, y down); int16 brads wrap modulo a full turn
+    auto brad = [](float rad) { return (int16_t)(int)std::lround(rad * (32768.0f / 6.28318530718f)); };
+    auto line = [&](float a, float r0, float r1, float thick, uint32_t rgb, float alpha) {
+        const int al = (int)(alpha * fade * 255.0f);
+        if (al <= 0) return;
+        const float rm = (r0 + r1) * 0.5f;
+        Gfx::g_renderer.drawTopSolid(hw + std::cos(a) * rm, hh + std::sin(a) * rm, r1 - r0, thick, rgb, al, 19001, brad(a), false, 1);
+    };
+    auto ring = [&](float rad, uint32_t rgb, float alpha) {
+        constexpr int N = 36;
+        const float seg = TAU * rad / N + 1.0f;
+        const int al = (int)(alpha * fade * 255.0f);
+        for (int i = 0; i < N; i++) {
+            const float a = TAU * (i + 0.5f) / N;
+            Gfx::g_renderer.drawTopSolid(hw + std::cos(a) * rad, hh + std::sin(a) * rad, seg, 1.0f, rgb, al, 19001, brad(a + TAU / 4.0f), false, 1);
+        }
+    };
+    ring(R, 0x9bd0ff, 0.4f);
+    ring(R - 6.0f, 0x6ea8ff, 0.22f);
+    const float spin = -t * 0.12f;
+    for (int i = 0; i < 60; i++) {
+        const float a = TAU * i / 60.0f + spin;
+        if (i % 5 == 0) line(a, R - 9.0f, R, 1.5f, 0xd6ecff, 0.6f);
+        else line(a, R - 4.0f, R, 1.0f, 0x7fb4ff, 0.3f);
+    }
+    const float hand = std::fmod(t / 3.0f, 1.0f) * TAU - TAU / 4.0f;
+    for (int s = 7; s >= 1; s--) line(hand - 0.05f * s, R - 22.0f, R - 2.0f, 1.0f, 0x9bd0ff, 0.28f - 0.03f * s);
+    line(hand, R - 22.0f, R - 2.0f, 1.5f, 0x9bd0ff, 0.65f);
 }
 
 void gameSceneRender() {
@@ -2692,6 +2843,7 @@ void gameSceneRender() {
     Gfx::g_renderer.setCameraScroll(camX, camY);
 
     Gfx::g_renderer.beginFrame();
+    worldRenderStartPlatform(camX, camY);
 
     GameHud::View hudView = makeHudView();
     fillBossHud(hudView);
@@ -2700,7 +2852,9 @@ void gameSceneRender() {
 
     // Phaser only tints the player for burning (slight orange), wind slow (0x7dd3fc) and Sluggish (0x55ff88); the Giant scale is applied by the renderer
     uint32_t pTint = 0;
-    if (hasStatus(s_player, StatusId::burning)) {
+    if (hasStatus(s_player, StatusId::acid_burning)) {
+        pTint = 0xc3f58a;
+    } else if (hasStatus(s_player, StatusId::burning)) {
         pTint = 0xffbe85;
     } else if (s_playerWindSlowMs > 0) {
         pTint = 0x7dd3fc;
@@ -3063,7 +3217,11 @@ void gameSceneRender() {
         for (int i = 0; i < tpl.propCount; i++) {
             const auto& pr = tpl.props[i];
             if (s_floor.levelIndex == 6 && !pr.isLantern) continue;
-            Gfx::g_renderer.drawTopEnv(pr.tx * TILE_SIZE + 8 - camX, pr.ty * TILE_SIZE + 8 - camY, pr.isLantern ? lanternSpr : mushSpr);
+            if (!pr.isLantern && s_floor.levelIndex >= 1 && s_floor.levelIndex <= 5) {
+                Gfx::g_renderer.drawTopDeco(pr.tx * TILE_SIZE + 8 - camX, pr.ty * TILE_SIZE + 8 - camY, s_floor.levelIndex);
+            } else {
+                Gfx::g_renderer.drawTopEnv(pr.tx * TILE_SIZE + 8 - camX, pr.ty * TILE_SIZE + 8 - camY, pr.isLantern ? lanternSpr : mushSpr);
+            }
             if (Fx::propGlows()) { // glow_soft x1.1: lantern 0xffd275, mushroom = biome accent, alpha 0.28 (Level 7: 0x4c1d95 at 0.16)
                 const bool l7 = s_floor.levelIndex == 6;
                 const uint32_t col = l7 ? 0x4c1d95 : (pr.isLantern ? 0xffd275 : rgb15To24(Data::BIOMES[s_floor.levelIndex % (int)Data::BIOMES.size()].accent15));
@@ -3121,6 +3279,7 @@ void gameSceneRender() {
 
     // Top Screen Text HUD
     Gfx::clearText(false);
+    drawTimeWarpVignette();
     GameHud::drawTopText(hudView);
 
     // Puzzle plate numbers, tutorial / test-room labels (game_world.inc)

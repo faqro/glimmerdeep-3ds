@@ -70,7 +70,7 @@ struct RemotePlayer {
     int hitFlashMs = 0;
     int burnFxMs = 0;
     int cometMs = 0, cometAccumMs = 0; // this player's Tiny Comet dash: a spark trail behind them while it runs
-    bool sluggish = false, burning = false, giant = false;
+    bool sluggish = false, burning = false, acidBurning = false, giant = false;
     bool eyeHeld = false;
     uint32_t tint = 0xFFFFFF;
     int64_t lastRecvMs = 0;
@@ -115,7 +115,7 @@ static int radToBrad(double r) {
     return a & (BRAD_FULL - 1);
 }
 static const char* kNetStatusNames[(int)Data::StatusEffectId::COUNT] = { "moonblessed", "starlit", "featherlight", "warmth", "sparkling", "starward", "vitality",
-                                                                          "giant", "burning", "poisoned", "sluggish", "fragile", "blinded" };
+                                                                          "giant", "burning", "poisoned", "sluggish", "fragile", "blinded", "acid_burning" };
 static const char* kNetModifierNames[(int)Data::LevelModifierId::COUNT] = { "none", "lunar_bloom", "mischievous_spirits", "starfall",
                                                                               "enchanted_floors", "greedy_shadows", "sleepy_night", "wild_magic" };
 
@@ -477,12 +477,13 @@ static void netApplyPlayerState(const NJson& st, const std::string& peer) {
     rp.hp = (int)st.get("hp").asInt(16);
     if (rp.placed && !wasDowned && rp.hp < prevHp) rp.hitFlashMs = 120;
     rp.maxHp = (int)st.get("maxHp").asInt(16);
-    rp.sluggish = rp.burning = rp.giant = false;
+    rp.sluggish = rp.burning = rp.acidBurning = rp.giant = false;
     for (const NJson& s : st.get("statusEffects").items()) {
         if (s.get("remainingMs").asNumber(0) <= 0) continue;
         const std::string sid = s.get("id").asString("");
         if (sid == "sluggish") rp.sluggish = true;
-        else if (sid == "burning") rp.burning = true;
+        else if (sid == "burning") { rp.burning = true; rp.acidBurning = false; }
+        else if (sid == "acid_burning") { rp.acidBurning = true; rp.burning = false; }
         else if (sid == "giant") rp.giant = true;
     }
     rp.downedTimerMs = (int)st.get("downedTimerMs").asInt(0);
@@ -1067,12 +1068,13 @@ static int netUpdateFollowerEnemies(RoomData& r, int dt) {
 
 // Projectile owned by another peer's simulation (rsync): extrapolate towards the last reported position and only test the local player
 static void netUpdateSyncedProjectile(Projectile& pr, int dt) {
-    pr.xFx += pr.vxFx;
-    pr.yFx += pr.vyFx;
+    const fx32 vx = warpVel(pr.vxFx), vy = warpVel(pr.vyFx);
+    pr.xFx += vx;
+    pr.yFx += vy;
     pr.xFx += (pr.netTxFx - pr.xFx) / 6;
     pr.yFx += (pr.netTyFx - pr.yFx) / 6;
-    pr.netTxFx += pr.vxFx;
-    pr.netTyFx += pr.vyFx;
+    pr.netTxFx += vx;
+    pr.netTyFx += vy;
     const int px = toInt(pr.xFx), py = toInt(pr.yFx);
     if (s_player.downed) return;
     if (iDistSq(toInt(s_player.xFx) - px, toInt(s_player.yFx) - py) < 10 * 10) {
@@ -1284,7 +1286,8 @@ static void netChangeFloor(int levelIndex, uint32_t seed) {
         s_player.hp = (int16_t)std::max(1, s_player.maxHp / 2);
     }
     for (auto& kv : s_remote) kv.second.placed = false;
-    if (levelIndex == 6) enterRoomPx(s_floor.startGx, s_floor.startGy, 36, 72);
+    s_initialSpawnPending = true;
+    if (levelIndex == 6) enterRoomPx(s_floor.startGx, s_floor.startGy, 64, 72);
     else enterRoom(s_floor.startGx, s_floor.startGy, 5, 5);
     initFloorWeather();
     showFloorToast();
@@ -1493,7 +1496,7 @@ static void netRestartAfterRejoin() {
     s_netRestartPlayer = NJson();
     s_prevShards = s_player.shards;
     if (placed && gx >= 0 && gx < GRID_SIZE && gy >= 0 && gy < GRID_SIZE && s_floor.rooms[gy][gx].exists) enterRoomPx(gx, gy, x, y);
-    else if (s_floor.levelIndex == 6) enterRoomPx(s_floor.startGx, s_floor.startGy, 36, 72);
+    else if (s_floor.levelIndex == 6) enterRoomPx(s_floor.startGx, s_floor.startGy, 64, 72);
     else enterRoom(s_floor.startGx, s_floor.startGy, 5, 5);
     showToast("Reconnected to run!", Gfx::COL_MINT);
 }
@@ -1761,11 +1764,11 @@ static void netUpdate(int dt) {
     for (auto& kv : s_remote) {
         RemotePlayer& rp = kv.second;
         if (rp.hitFlashMs > 0) rp.hitFlashMs = std::max(0, rp.hitFlashMs - dt);
-        if (rp.burning && !rp.downed && rp.gx == s_player.gx && rp.gy == s_player.gy) {
+        if ((rp.burning || rp.acidBurning) && !rp.downed && rp.gx == s_player.gx && rp.gy == s_player.gy) {
             rp.burnFxMs += dt;
             if (rp.burnFxMs >= 85) {
                 rp.burnFxMs = 0;
-                spawnFireParticles((int)std::lround(rp.x), (int)std::lround(rp.y), 2);
+                spawnFireParticles((int)std::lround(rp.x), (int)std::lround(rp.y), 2, rp.acidBurning);
             }
         } else {
             rp.burnFxMs = 0;
@@ -1838,10 +1841,10 @@ static bool netDownedFrame(int dt) {
     if (s_playerHitFlashMs > 0) s_playerHitFlashMs -= dt;
     for (auto& pt : s_parts) {
         if (!pt.active) continue;
-        pt.lifeMs -= dt;
+        pt.lifeMs -= warpDt(dt);
         if (pt.lifeMs <= 0) { pt.active = false; continue; }
-        pt.xFx += pt.vxFx;
-        pt.yFx += pt.vyFx;
+        pt.xFx += warpVel(pt.vxFx);
+        pt.yFx += warpVel(pt.vyFx);
     }
     if (!netAnyAllyUp()) {
         netEndRun(false, true);
@@ -1850,15 +1853,17 @@ static bool netDownedFrame(int dt) {
     RoomData& r = curRoom();
     // Everything already in flight keeps playing, and the room's enemies keep following the authority
     wUpdateTimers(r);
+    if (s_timeWarpMs > 0) s_timeWarpMs = std::max(0, s_timeWarpMs - dt);
+    const int pdt = warpDt(dt);
     for (auto& pr : s_projs) {
         if (!pr.active) continue;
-        pr.lifeMs -= dt;
+        pr.lifeMs -= pdt;
         if (pr.lifeMs <= 0) { pr.active = false; continue; }
         if (pr.visualOnly) netUpdateVisualProjectile(pr, r);
-        else if (pr.netSynced) netUpdateSyncedProjectile(pr, dt);
+        else if (pr.netSynced) netUpdateSyncedProjectile(pr, pdt);
         else pr.active = false; // simulated by this peer while it was still up
     }
-    netUpdateFollowerEnemies(r, dt);
+    netUpdateFollowerEnemies(r, pdt);
     return true;
 }
 
@@ -1953,11 +1958,11 @@ static void netDrawRemotePlayers(int camX, int camY, uint32_t restoreTint) {
         const bool useSkin = rp.skin >= 0;
         static const int FLAMES_SKIN = Gfx::skinIndexOf("flames");
         const bool flames = useSkin && rp.skin == FLAMES_SKIN && !rp.downed;
-        if (rp.trails && rp.trailLive && !rp.downed && useSkin) netDrawCape(rp, camX, camY, now);
-        if (flames) netDrawFlames(rp, camX, camY, now, 0);
-        Gfx::g_renderer.setPlayerTintRgb(rp.sluggish && !rp.downed ? 0x55ff88 : (rp.burning && !rp.downed ? 0xffbe85 : (useSkin || rp.tint == 0xFFFFFF ? 0 : rp.tint)));
+        if (rp.trails && rp.trailLive && !rp.downed && useSkin) netDrawCape(rp, camX, camY, (int64_t)s_fxClockMs);
+        if (flames) netDrawFlames(rp, camX, camY, (int64_t)s_fxClockMs, 0);
+        Gfx::g_renderer.setPlayerTintRgb(rp.sluggish && !rp.downed ? 0x55ff88 : (rp.acidBurning && !rp.downed ? 0xc3f58a : rp.burning && !rp.downed ? 0xffbe85 : (useSkin || rp.tint == 0xFFFFFF ? 0 : rp.tint)));
         Gfx::g_renderer.drawTopPlayer((int)std::lround(rp.x) - camX, (int)std::lround(rp.y) - camY, frame, rp.flipX, rp.hitFlashMs > 0, rp.giant && !rp.downed, rp.skin);
-                if (flames) netDrawFlames(rp, camX, camY, now, 1);
+                if (flames) netDrawFlames(rp, camX, camY, (int64_t)s_fxClockMs, 1);
     }
     Gfx::g_renderer.setPlayerTintRgb(restoreTint);
 
@@ -2088,12 +2093,13 @@ static void netRenderRemoteSlashes(int camX, int camY) {
 // hit enemies or the local player. Shots listed by their owner (netSynced) follow the owner's reported position instead.
 static void netUpdateVisualProjectile(Projectile& pr, RoomData& r) {
     if (pr.netSynced) {
-        pr.xFx += pr.vxFx;
-        pr.yFx += pr.vyFx;
+        const fx32 vx = warpVel(pr.vxFx), vy = warpVel(pr.vyFx);
+        pr.xFx += vx;
+        pr.yFx += vy;
         pr.xFx += (pr.netTxFx - pr.xFx) / 6;
         pr.yFx += (pr.netTyFx - pr.yFx) / 6;
-        pr.netTxFx += pr.vxFx;
-        pr.netTyFx += pr.vyFx;
+        pr.netTxFx += vx;
+        pr.netTyFx += vy;
         return;
     }
     if (pr.boomerang && !pr.returning && pr.lifeMs <= 600) { // boomerangs turn around halfway
@@ -2102,7 +2108,7 @@ static void netUpdateVisualProjectile(Projectile& pr, RoomData& r) {
         pr.vyFx = -pr.vyFx;
     }
     auto solidAt = [&](int x, int y) { return x < 0 || y < 0 || isTileSolid(r, x / TILE_SIZE, y / TILE_SIZE); };
-    const fx32 nx = pr.xFx + pr.vxFx, ny = pr.yFx + pr.vyFx;
+    const fx32 nx = pr.xFx + warpVel(pr.vxFx), ny = pr.yFx + warpVel(pr.vyFx);
     if (!solidAt(toInt(nx), toInt(ny))) {
         pr.xFx = nx;
         pr.yFx = ny;
@@ -2233,6 +2239,7 @@ static bool netReplayItemFx(const NJson& ev, const std::string& id, int x, int y
     else if (id == "titan_shroom") { sfxUnlock(); itemBurst(x, y, 0xff9f1c, 14); }
     else if (id == "lucky_backpack") { sfxUnlock(); itemBurst(x, y, 0xffe066, 12); }
     else if (id == "gravity_jar") { sfxUnlock(); itemBurst(x, y, 0x7c3aed, 16); }
+    else if (id == "pocket_watch") { s_timeWarpMs = 5000; sfxUnlock(); itemBurst(x, y, 0xffd275, 12); }
     else if (id == "chrono_hourglass") {
         sfxUnlock();
         RoomData& r = curRoom();

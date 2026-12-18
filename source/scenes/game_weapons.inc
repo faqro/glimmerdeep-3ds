@@ -274,11 +274,12 @@ void wSpawnFlame(int x0, int y0, int x1, int y1, int durMs, uint8_t kind, uint32
 }
 
 // Phaser spawnFireParticles (count follows the effects tier): embers rise 10..18px over 240..360ms.
-void spawnFireParticles(int x, int y, int count) {
+void spawnFireParticles(int x, int y, int count, bool acid) {
+    static constexpr uint32_t kAcidColors[4] = { 0x65a30d, 0x84cc16, 0xa6ff4d, 0xd9f99d };
     const int n = Fx::particles(count);
     for (int i = 0; i < n; i++) {
         int sx = x + wRandRange(-5, 5), sy = y + wRandRange(-4, 4);
-        wSpawnFlame(sx, sy, sx + wRandRange(-4, 4), sy - wRandRange(10, 18), wRandRange(240, 360), (uint8_t)(i & 1), kFireColors[wRand() & 3]);
+        wSpawnFlame(sx, sy, sx + wRandRange(-4, 4), sy - wRandRange(10, 18), wRandRange(240, 360), (uint8_t)(i & 1), (acid ? kAcidColors : kFireColors)[wRand() & 3]);
     }
 }
 
@@ -402,8 +403,8 @@ ITCM_CODE void updatePlayerProjectile(Projectile& pr, RoomData& r) {
     }
 
     fx32 prevX = pr.xFx, prevY = pr.yFx;
-    pr.xFx += pr.vxFx;
-    pr.yFx += pr.vyFx;
+    pr.xFx += warpVel(pr.vxFx);
+    pr.yFx += warpVel(pr.vyFx);
     if (pr.isMusicNote) {
         pr.floatPhase += 1218;
         pr.yFx += fxMul(fxCos(pr.floatPhase), 1843);

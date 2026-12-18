@@ -304,7 +304,7 @@ static void useConsumable(int slotIdx) {
 
     // Effects shown to the other players as an `attack` event carrying the item id (the ones with positions send them below)
     static constexpr const char* kSharedFx[] = { "heartdew_potion", "fairy_dust", "moonmilk", "starlight_brew", "starlight_flask", "everheart_elixir",
-                                                  "titan_shroom", "lucky_backpack", "gravity_jar", "chrono_hourglass", "decoy_plush" };
+                                                  "titan_shroom", "lucky_backpack", "gravity_jar", "chrono_hourglass", "decoy_plush", "pocket_watch" };
     for (const char* id : kSharedFx) {
         if (cid == id) netBroadcastItemFx(item.id);
     }
@@ -599,6 +599,11 @@ static void useConsumable(int slotIdx) {
         triggerShake(120, 3);
         itemBurst(px, py, 0xff9f1c, 14);
         showToast("TITAN MODE! Stomp enemies (8s)!", Gfx::COL_ORANGE);
+    } else if (cid == "pocket_watch") {
+        s_timeWarpMs = 5000;
+        sfxUnlock();
+        itemBurst(px, py, 0xffd275, 12);
+        showToast("Time slows for 5s!", Gfx::COL_YELLOW);
     } else if (cid == "chrono_hourglass") {
         for (int i = 0; i < r.enemyCount; i++) {
             EnemySpawn& e = r.enemies[i];
@@ -756,11 +761,12 @@ static void updatePlayerStatusEffects(int dt) {
         }
     }
 
-    if (hasStatus(s_player, StatusId::burning)) {
+    const bool acidBurn = hasStatus(s_player, StatusId::acid_burning);
+    if (acidBurn || hasStatus(s_player, StatusId::burning)) {
         s_burnFxMs += dt;
         if (s_burnFxMs >= 85) {
             s_burnFxMs = 0;
-            spawnPlayerBurnParticles(px, py, 1);
+            spawnPlayerBurnParticles(px, py, 1, acidBurn);
         }
     } else {
         s_burnFxMs = 0;
@@ -769,8 +775,8 @@ static void updatePlayerStatusEffects(int dt) {
     s_statusTickMs += dt;
     if (s_statusTickMs >= 1000) {
         s_statusTickMs = 0;
-        if (hasStatus(s_player, StatusId::burning)) {
-            spawnPlayerBurnParticles(px, py, 2);
+        if (acidBurn || hasStatus(s_player, StatusId::burning)) {
+            spawnPlayerBurnParticles(px, py, 2, acidBurn);
             damagePlayer(1, true);
         }
         if (hasStatus(s_player, StatusId::poisoned)) damagePlayer(1);

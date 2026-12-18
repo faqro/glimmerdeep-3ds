@@ -13,12 +13,36 @@ namespace {
 
 inline bool inRect(int x, int y, int rx, int ry, int rw, int rh) { return x >= rx && x < rx + rw && y >= ry && y < ry + rh; }
 
+// Jagged crack of a secret-room wall (tile-local pixels); an accent glint trails it one pixel to the right (clamped to the tile)
+constexpr uint8_t kCrack[][2] = {
+    {8,0},{8,1},{8,2},{7,3},{8,3},{7,4},{8,4},{8,5},{9,5},{8,6},{9,6},{9,7},{10,7},{9,8},
+    {8,9},{9,9},{7,10},{8,10},{7,11},{6,12},{7,12},{6,13},{5,14},{5,15},
+    {6,4},{5,5},{4,5},{3,6},{2,6},{1,7},{0,7},
+    {11,8},{12,8},{13,9},{14,10},{15,10},
+    {6,10},{5,11},{4,11},{3,12},{2,13},{1,13},
+    {10,5},{11,4},{12,4},{13,3},{14,3}
+};
+
+bool crackAt(int x, int y) {
+    for (const auto& p : kCrack) if (p[0] == x && p[1] == y) return true;
+    return false;
+}
+
+// Light rubble specks beside the crack
+constexpr uint8_t kRubble[][2] = { {6,2},{10,12},{12,6},{3,9},{11,11},{5,3} };
+
+bool rubbleAt(int x, int y) {
+    for (const auto& p : kRubble) if (p[0] == x && p[1] == y) return true;
+    return false;
+}
 // kind: 0 plain, 1 secret-crack hint, 2 obstacle accent centre, 3 sealed boss gate
 uint8_t wallPix(int x, int y, int inset, int topH, int kind) {
     bool top = x >= inset && x < 16 - inset && y >= 1 && y < 1 + topH;
     uint8_t c = top ? 4 : 3;
     if (kind == 1) {
-        if (inRect(x, y, 6, 4, 2, 8) || inRect(x, y, 8, 6, 3, 2)) c = top ? 12 : 13;
+        if (crackAt(x, y)) c = 15;
+        else if (crackAt(x - 1, y) || (x == 15 && crackAt(15, y))) c = top ? 12 : 13;
+        else if (rubbleAt(x, y)) c = top ? 21 : 22;
     } else if (kind == 2) {
         if (inRect(x, y, 6, 4, 4, 4)) c = 14;
     } else if (kind == 3) {
@@ -142,14 +166,16 @@ void Renderer::resetRoomPalette() {
     roomPal_[18] = RGB15(19, 20, 21); // 0x9ca3af light edge
     roomPal_[19] = RGB15(6, 8, 10);   // 0x374151 cross bars
     roomPal_[20] = RGB15(26, 26, 27); // 0xd1d5db rivets
+    roomPal_[21] = RGB15(15, 15, 18); // crack rubble over wallTop
+    roomPal_[22] = RGB15(13, 13, 17); // crack rubble over wallDark
     roomDirty_ = true;
 }
 
 void Renderer::buildRoomTexture() {
     roomDirty_ = false;
     static uint32_t img[256 * 64];
-    uint32_t colors[21];
-    for (int i = 0; i < 21; i++) colors[i] = i ? texelFromRgb15(roomPal_[i]) : 0u;
+    uint32_t colors[23];
+    for (int i = 0; i < 23; i++) colors[i] = i ? texelFromRgb15(roomPal_[i]) : 0u;
     for (int s = 0; s < S_COUNT; s++)
         for (int y = 0; y < 16; y++)
             for (int x = 0; x < 16; x++) img[((s / 16) * 16 + y) * 256 + (s % 16) * 16 + x] = colors[cellPix(s, x, y)];
@@ -193,14 +219,16 @@ void Renderer::applyBiomePalette(const Data::BiomeDef& biome) {
     roomPal_[4] = biome.wallTop15;
     roomPal_[5] = biome.accent15;
     roomPal_[7] = mix15(RGB15(2, 1, 4), biome.floorLight15, 184); // 0x100d24 at alpha .72
-    roomPal_[12] = mix15(biome.accent15, biome.wallTop15, 179);   // accent at alpha .7
-    roomPal_[13] = mix15(biome.accent15, biome.wallDark15, 179);
+    roomPal_[21] = mix15(RGB15(28, 29, 29), biome.wallTop15, 115);  // crack rubble: 0xe5e7eb at alpha .45
+    roomPal_[22] = mix15(RGB15(28, 29, 29), biome.wallDark15, 115);
+    roomPal_[12] = mix15(biome.accent15, biome.wallTop15, 153);    // crack glint: accent at alpha .6
+    roomPal_[13] = mix15(biome.accent15, biome.wallDark15, 153);
     if (biome.level == 7) {
         roomPal_[14] = mix15(RGB15(2, 1, 4), biome.floorLight15, 217); // 0x140a26 at alpha .85
         roomPal_[15] = mix15(RGB15(0, 0, 0), biome.floorLight15, 230);  // 0x020105 at alpha .9
     } else {
         roomPal_[14] = mix15(biome.accent15, biome.wallTop15, 115);     // accent at alpha .45
-        roomPal_[15] = 0;
+        roomPal_[15] = mix15(RGB15(1, 1, 2), biome.wallDark15, 230);    // crack: 0x0b0917 at alpha .9
     }
     roomDirty_ = true;
 }

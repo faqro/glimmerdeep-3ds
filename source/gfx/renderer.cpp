@@ -6,6 +6,11 @@
 #include "sprites_bosses.h"
 #include "nyar_art.hpp"
 #include "skin_art.hpp"
+#include "spawn_platform.hpp"
+#include "deco_art.hpp"
+#include "themed_stone.hpp"
+#include "merchant_art.hpp"
+#include "../data/biomes.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -40,6 +45,10 @@ constexpr int AW = 512, AH = 512;
 constexpr int RIM_CELL_BASE_ = 388; // hazard rim cells (edge masks 1..15), see Renderer::drawTopRim
 constexpr int SPLASH_CELL_ = 426;   // rain splash frames 426..429 (renderer_sprites.cpp SPLASH_CELL)
 constexpr int SOLID_CELL_ = 430;    // solid white block (renderer_sprites.cpp SOLID_CELL)
+constexpr int STONE_X0 = 256, STONE_Y0 = 432; // floor-themed shrine (y 432) and altar (y 464) sprites, 16x32 cells for floors 1-7
+constexpr int MERCHANT_X0 = 384, MERCHANT_Y0 = 432; // the 5 merchants, 16x32 cells (right half, beside the shrine/altar)
+constexpr int DECO_X0 = 256, DECO_Y = 400; // floor decor props of floors 2-6 (16x16 cells, right half)
+constexpr int PLATFORM_X0 = 256, PLATFORM_Y0 = 320, PLATFORM_DX = 60, PLATFORM_DY = 40; // spawn platforms of floors 2-6, 4 per row (right half, below the boss frames)
 
 uint32_t kProcPal(int idx) {
     // Palette of the procedural sprites (the original sprite palette row 2)
@@ -179,6 +188,48 @@ void Renderer::paintProcedural(uint32_t* img) {
                 }
         }
     }
+
+    // Start-room platforms: one 58x38 slab with stairs per floor 2-7, painted from the biome colours
+    for (int lvl = 1; lvl <= 6; lvl++) {
+        uint32_t slab[SPAWN_PLATFORM_W * SPAWN_PLATFORM_H];
+        const Data::BiomeDef& b = Data::BIOMES[lvl];
+        paintSpawnPlatform(slab, lvl, b.floorDark15, b.floorLight15, b.wallTop15, b.accent15);
+        for (int py = 0; py < SPAWN_PLATFORM_H; py++)
+            for (int px = 0; px < SPAWN_PLATFORM_W; px++)
+                img[(PLATFORM_Y0 + ((lvl - 1) / 4) * PLATFORM_DY + py) * AW + PLATFORM_X0 + ((lvl - 1) % 4) * PLATFORM_DX + px] = slab[py * SPAWN_PLATFORM_W + px];
+    }
+
+    // Floor-themed mushroom replacements of floors 2-6: 16x16 cells with the 12x14 art centred like every other small sprite
+    for (int lvl = 1; lvl <= 5; lvl++) {
+        const DecoArt& a = DECO_ART[lvl - 1];
+        for (int py = 0; py < DECO_H; py++)
+            for (int px = 0; px < DECO_W; px++) {
+                const int v = decoPixel(lvl, px, py);
+                if (v) img[(DECO_Y + 1 + py) * AW + DECO_X0 + (lvl - 1) * 16 + 2 + px] = texelFromRgb24(a.colors[v - 1]);
+            }
+    }
+
+    // Floor-themed shrine / altar: 16x20 art in a 16x32 cell (centred like the other tall objects)
+    for (int kind = 0; kind < 2; kind++) {
+        for (int lvl = 0; lvl < 7; lvl++) {
+            ThemedStone st;
+            const Data::BiomeDef& b = Data::BIOMES[lvl];
+            paintThemedStone(st, kind == 1, b.floorDark15, b.floorLight15, b.wallTop15, b.accent15);
+            for (int py = 0; py < STONE_H; py++)
+                for (int px = 0; px < STONE_W; px++) {
+                    const int v = st.px[py * STONE_W + px];
+                    if (v) img[(STONE_Y0 + kind * 32 + 6 + py) * AW + STONE_X0 + lvl * 16 + px] = texelFromRgb24(st.pal[v - 1]);
+                }
+        }
+    }
+
+    // Merchants: 16x15 art in a 16x32 cell (centred like the other tall objects, 5 px down)
+    for (int id = 0; id < MERCHANT_COUNT; id++)
+        for (int py = 0; py < MERCHANT_H; py++)
+            for (int px = 0; px < MERCHANT_W; px++) {
+                const int v = merchantPixel(id, px, py);
+                if (v) img[(MERCHANT_Y0 + 5 + py) * AW + MERCHANT_X0 + id * 16 + px] = texelFromRgb24(MERCHANT_ART[id].colors[v - 1]);
+            }
 
     // Hazard crust rims (white; tinted at draw time)
     for (int mask = 1; mask < 16; mask++) {

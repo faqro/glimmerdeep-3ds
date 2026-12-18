@@ -114,7 +114,7 @@ enum class BoardDifficulty : uint8_t { normal = 0, easy };
 
 struct SaveData {
     uint32_t magic = 0x474C4D52; // "GLMR"
-    uint16_t version = 8;
+    uint16_t version = 9;
     GameSettings settings;
     JournalSave journal;
     // Everything below is absent from v3 saves
@@ -136,6 +136,8 @@ struct SaveData {
     uint16_t leaderboardNames[LEADERBOARD_MAX] = {};
     uint16_t leaderboardEasyNames[LEADERBOARD_MAX] = {};
     uint16_t allRunsNames[LEADERBOARD_MAX] = {};
+    // Everything below is absent from v8 saves
+    uint8_t autoAim = 0; // 1 = attacks snap to the nearest enemy within a narrow cone around the aim
     uint32_t checksum = 0;
 };
 
@@ -150,6 +152,8 @@ public:
 
     GameSettings& settings() { return data_.settings; }
     const GameSettings& settings() const { return data_.settings; }
+    bool autoAim() const { return data_.autoAim != 0; }
+    void setAutoAim(bool on) { data_.autoAim = on ? 1 : 0; }
     JournalSave& journal() { return data_.journal; }
     const JournalSave& journal() const { return data_.journal; }
 
@@ -185,7 +189,7 @@ public:
     bool isBossDiscovered(int idx) const { return (data_.journal.bossesDiscovered & (1u << idx)) != 0; }
     bool isWeaponDiscovered(int idx) const { return (data_.journal.weaponsDiscovered & (1ULL << idx)) != 0; }
     bool isOtherItemDiscovered(int idx) const { return (data_.journal.itemsDiscovered & (1ULL << idx)) != 0; }
-    // Unified item index (weapons, then consumables, then artifacts), as stored in journal().itemOrder
+    // Unified item index (weapons, the first 22 consumables, artifacts, then later consumables), as stored in journal().itemOrder
     bool isItemDiscovered(int unifiedIdx) const;
 
 private:

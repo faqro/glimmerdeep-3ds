@@ -8,6 +8,7 @@
 #include "../gfx/font.hpp"
 #include "../gfx/renderer.hpp"
 #include <3ds.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 
@@ -20,7 +21,8 @@ const char* const TAB_LABELS[3] = { "GAME", "AUDIO", "KEYS" };
 constexpr int TAB_TX[3] = { 1, 11, 21 };
 constexpr int TAB_W = 10;
 constexpr int TAB_TY = 2;
-constexpr int LIST_TY = 6; // eight GAME rows at two tiles each end just above the buttons
+constexpr int LIST_TY = 6; // eight rows at two tiles each end just above the buttons; longer lists scroll
+constexpr int LIST_VISIBLE = 8;
 constexpr int BTN_TY = 21;
 constexpr int BACK_TX = 2, CREDITS_TX = 18, BTN_W = 12;
 
@@ -34,6 +36,7 @@ int s_tab = TAB_GAME;
 int s_focus = FOCUS_LIST;
 int s_tabFocus = 0;
 int s_listFocus = 0;
+int s_listScroll = 0;
 int s_bottomFocus = 0; // 0: BACK, 1: CREDITS
 bool s_creditsOpen = false;
 
@@ -61,6 +64,8 @@ void chgReplay(int) {
 }
 void valAutoAim(char* o, int n) { onOff(o, n, cfg().autoFaceMove); }
 void chgAutoAim(int) { g_audio.playSfx(SfxId::swing); cfg().autoFaceMove = !cfg().autoFaceMove; commit(); }
+void valAimAssist(char* o, int n) { onOff(o, n, g_save.autoAim()); }
+void chgAimAssist(int) { g_audio.playSfx(SfxId::swing); g_save.setAutoAim(!g_save.autoAim()); commit(); }
 // OFF > IMMORTAL > TESTER > I+T. Takes effect on the next run; any cheat disables the local leaderboard / best-time records.
 void valCheats(char* o, int n) {
     static const char* const NAMES[4] = { "OFF", "IMMORTAL", "TESTER", "I+T" };
@@ -97,6 +102,7 @@ const Row GAME_ROWS[] = {
     { "SPEEDRUN COUNTER", valSpeedrun, chgSpeedrun },
     { "REPLAY TUTORIAL", valReplay, chgReplay },
     { "AUTO-AIM ON MOVE", valAutoAim, chgAutoAim },
+    { "AUTO AIM", valAimAssist, chgAimAssist },
     { "CHEATS", valCheats, chgCheats },
 };
 
@@ -233,9 +239,14 @@ void redraw() {
             SceneUi::drawTextRight(true, 29, 6 + i * 2, keys[i].action, Gfx::COL_WHITE);
         }
     } else {
-        for (int i = 0; i < rowCount(); i++) {
+        if (s_listFocus < s_listScroll) s_listScroll = s_listFocus;
+        if (s_listFocus >= s_listScroll + LIST_VISIBLE) s_listScroll = s_listFocus - LIST_VISIBLE + 1;
+        if (s_listScroll < 0 || rowCount() <= LIST_VISIBLE) s_listScroll = 0;
+        const int shown = std::min(rowCount() - s_listScroll, LIST_VISIBLE);
+        for (int v = 0; v < shown; v++) {
+            const int i = s_listScroll + v;
             bool focused = (s_focus == FOCUS_LIST && i == s_listFocus);
-            int ty = LIST_TY + i * 2;
+            int ty = LIST_TY + v * 2;
             if (focused) Gfx::g_renderer.fillSubRect(0, ty, 32, 1, Gfx::RT_UI_PANEL, 15);
             char val[24];
             rows()[i].getValue(val, sizeof(val));
@@ -328,6 +339,7 @@ void settingsSceneEnter() {
     s_tabFocus = 0;
     s_focus = FOCUS_LIST;
     s_listFocus = 0;
+    s_listScroll = 0;
     s_bottomFocus = 0;
     s_creditsOpen = false;
     SceneUi::setBackdrop(RGB15(1, 1, 4), RGB15(1, 1, 4));
@@ -358,10 +370,11 @@ void settingsSceneUpdate() {
     for (int t = 0; t < 3; t++) {
         if (SceneUi::touchInTiles(TAB_TX[t], TAB_TY, TAB_W, 3)) { selectTab(t); return; }
     }
-    for (int i = 0; i < rowCount(); i++) {
-        if (SceneUi::touchInTiles(0, LIST_TY + i * 2, 32, 2)) {
+    const int shownRows = std::min(rowCount() - s_listScroll, LIST_VISIBLE);
+    for (int v = 0; v < shownRows; v++) {
+        if (SceneUi::touchInTiles(0, LIST_TY + v * 2, 32, 2)) {
             s_focus = FOCUS_LIST;
-            s_listFocus = i;
+            s_listFocus = s_listScroll + v;
             changeRow(1);
             return;
         }
