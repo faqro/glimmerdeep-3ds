@@ -105,9 +105,11 @@ struct RainSplash {
     bool active = false;
     int16_t x = 0, y = 0;
     int16_t lifeMs = 0;
+    bool acid = false;
 };
 static constexpr int MAX_RAIN_SPLASHES = 14;
 static constexpr int RAIN_SPLASH_MS = 500;
+static constexpr int ACID_SPLASH_MS = 650;
 static RainSplash s_rainSplashes[MAX_RAIN_SPLASHES];
 // Ambient motes (Phaser fireflies): drift +-10 px/s, pulse with |sin(phase)|, wrap at the room edge
 struct Firefly {
@@ -122,7 +124,7 @@ static WindStreak s_windStreaks[MAX_WIND_STREAKS];
 static uint32_t s_floorWeatherElapsedMs = 0;
 static uint32_t s_roomWeatherOffsets[GRID_SIZE][GRID_SIZE];
 static int s_roomWindTimers[GRID_SIZE][GRID_SIZE];
-static int s_acidRainDmgTimerMs = 3500;
+static int s_acidRainDmgTimerMs = 7000;
 static int s_playerWindSlowMs = 0;
 static int s_playerHitFlashMs = 0;
 
@@ -362,7 +364,7 @@ static void enemyInitRuntime(EnemySpawn& e, int idx);
 
 static void initFloorWeather() {
     s_floorWeatherElapsedMs = 0;
-    s_acidRainDmgTimerMs = 3500;
+    s_acidRainDmgTimerMs = 7000;
     s_playerWindSlowMs = 0;
     for (auto& d : s_rainDrops) d.active = false;
     for (auto& w : s_windStreaks) w.active = false;
@@ -396,6 +398,7 @@ static void initFloorWeather() {
 
 static bool isRoomAcidRainActive(int gx, int gy) {
     if (s_floor.levelIndex != 5) return false;
+    if (s_floor.rooms[gy][gx].type == RoomType::boss) return false;
     uint32_t off = s_roomWeatherOffsets[gy][gx];
     return ((s_floorWeatherElapsedMs + off) % 60000u) < 15000u;
 }
@@ -2518,7 +2521,7 @@ void gameSceneUpdate() {
     // Floor Weather (Level 1 rain, Level 2 gusts of wind, Level 6 acid rain): game_world.inc
     {
         bool rainOn = worldUpdateWeather(warpDt(DT_MS));
-        g_audio.updateAmbient(rainOn, s_hasBuzzingEnemy);
+        g_audio.updateAmbient(rainOn, s_hasBuzzingEnemy, isRoomAcidRainActive(s_player.gx, s_player.gy));
     }
 
     if (s_player.attackCooldownMs > 0) s_player.attackCooldownMs -= DT_MS;
@@ -3273,6 +3276,22 @@ void gameSceneRender() {
         }
         for (const auto& sp : s_rainSplashes) {
             if (!sp.active) continue;
+            if (sp.acid) {
+                // Acid sizzles: a small scorch mark with a few vapour wisps rising off it
+                const float t = (float)sp.lifeMs / (float)ACID_SPLASH_MS;
+                const int sx = sp.x - camX, sy = sp.y - camY;
+                const float scorchA = std::sin(std::min(1.0f, t * 1.6f) * 3.14159f) * 0.3f;
+                Gfx::g_renderer.drawTopSolid(sx, sy, 4.0f + t * 1.5f, 2.0f + t * 0.8f, 0x1a2e12, (int)(scorchA * 255.0f), 18000);
+                if (t < 0.35f) Gfx::g_renderer.drawTopSolid(sx, sy - 1, 2.0f, 1.0f, 0xd9f99d, (int)((1.0f - t / 0.35f) * 0.5f * 255.0f), 18000);
+                for (int k = 0; k < 3; k++) {
+                    const float phase = t * 1.2f - k * 0.12f;
+                    if (phase <= 0.0f || phase >= 1.0f) continue;
+                    const float wx = (float)sx + (k - 1) * 2.0f + std::sin(phase * 6.0f + (float)sp.x) * 0.8f;
+                    const float wy = (float)sy - 1.0f - phase * 7.0f;
+                    Gfx::g_renderer.drawTopSolid(std::round(wx), std::round(wy), 1.0f, 1.0f, 0xbef264, (int)((1.0f - phase) * 0.35f * 255.0f), 18000);
+                }
+                continue;
+            }
             const int t256 = (sp.lifeMs * 256) / RAIN_SPLASH_MS;
             Gfx::g_renderer.drawTopRainSplash(sp.x - camX, sp.y - camY, t256, rainRgb, ((256 - t256) * 122) / 256); // alpha (1 - t) * 0.48
         }

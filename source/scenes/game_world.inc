@@ -556,7 +556,7 @@ static bool worldInteract() {
         if (worldChamberShrine(r)) { hasShrine = true; sx = 140; sy = worldChamberShrineY(r); }
         if (hasShrine && !r.healingUsed && iDistSq(px - sx, py - sy) < 32 * 32) {
             r.healingUsed = true;
-            int heal = modIs(Data::LevelModifierId::lunar_bloom) ? 6 : 4;
+            int heal = (worldHasStartPlatform(r) || modIs(Data::LevelModifierId::lunar_bloom)) ? 6 : 4;
             healHp(heal);
             g_audio.playSfx(SfxId::heal);
             worldHealParticles(sx, sy, 0xff5d8f, 10);
@@ -973,11 +973,11 @@ static bool worldUpdateWeather(int dt) {
     if (isAcidRain) {
         s_acidRainDmgTimerMs -= dt;
         if (s_acidRainDmgTimerMs <= 0) {
-            s_acidRainDmgTimerMs = 3500;
+            s_acidRainDmgTimerMs = 7000;
             damagePlayer(1);
         }
     } else {
-        s_acidRainDmgTimerMs = 3500;
+        s_acidRainDmgTimerMs = 7000;
     }
 
     bool showRain = isNormalRain || isAcidRain;
@@ -1002,7 +1002,7 @@ static bool worldUpdateWeather(int dt) {
                 if (d.targetY <= h - 18 && toInt(d.xFx) >= 18 && toInt(d.xFx) <= w - 18) { // a drop that lands inside the room splashes
                     for (int k = 0; k < splashCap; k++) {
                         if (s_rainSplashes[k].active) continue;
-                        s_rainSplashes[k] = { true, (int16_t)toInt(d.xFx), (int16_t)(d.targetY + (isAcidRain ? 6 : 5)), 0 };
+                        s_rainSplashes[k] = { true, (int16_t)toInt(d.xFx), (int16_t)(d.targetY + (isAcidRain ? 6 : 5)), 0, isAcidRain };
                         break;
                     }
                 }
@@ -1018,7 +1018,7 @@ static bool worldUpdateWeather(int dt) {
     for (auto& sp : s_rainSplashes) {
         if (!sp.active) continue;
         sp.lifeMs = (int16_t)(sp.lifeMs + dt);
-        if (sp.lifeMs >= RAIN_SPLASH_MS) sp.active = false;
+        if (sp.lifeMs >= (sp.acid ? ACID_SPLASH_MS : RAIN_SPLASH_MS)) sp.active = false;
     }
     for (auto& ws : s_windStreaks) {
         if (!ws.active) continue;
