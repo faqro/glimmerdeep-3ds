@@ -1,5 +1,9 @@
 #include "net.hpp"
 #include "../core/username.hpp"
+#include "turn_credentials.hpp"
+#if __has_include("turn_config.hpp")
+#include "turn_config.hpp"
+#endif
 #include <3ds.h>
 #include <algorithm>
 #include <cstdarg>
@@ -220,7 +224,16 @@ bool Session::ensureStarted() {
         log("[w%s] %s", tags[(int)lv], msg.c_str());
     });
 
-    const wiistero::WiisteroConfig cfg = makeConfig(backend);
+    wiistero::WiisteroConfig cfg = makeConfig(backend);
+#ifdef GD_TURN_CREDENTIALS_URL
+    // Same short-lived Cloudflare TURN credentials the Phaser version gets from the turn-credentials Worker
+    {
+        std::string turnError;
+        if (!turnIceServers(cfg, GD_TURN_CREDENTIALS_URL, cfg.ice.additionalServers, turnError)) {
+            log("TURN credentials unavailable (%s), using STUN only", turnError.c_str());
+        }
+    }
+#endif
     client_ = std::make_unique<wiistero::Client>(cfg);
     const int64_t initT0 = nowMs();
     if (!client_->initialize()) {

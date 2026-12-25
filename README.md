@@ -14,8 +14,8 @@ Port of [the original game built in Phaser](https://github.com/faqro/glimmerdeep
 
 ## Build
 
-Co-op uses [Wiistero](https://github.com/faqro/wiistero) (release 0.27.0a5), a Trystero-compatible WebRTC client. The game links the **pre-built** 3ds-armv6k pack that
-[faqro/wiistero-homebrew](https://github.com/faqro/wiistero-homebrew/releases/tag/v0.27.0a5) publishes for each release; it is not compiled here. Download it once; this unpacks the
+Co-op uses [Wiistero](https://github.com/faqro/wiistero) (release 0.27.0a9), a Trystero-compatible WebRTC client. The game links the **pre-built** 3ds-armv6k pack that
+[faqro/wiistero-homebrew](https://github.com/faqro/wiistero-homebrew/releases/tag/v0.27.0a9) publishes for each release; it is not compiled here. Download it once; this unpacks the
 headers, the static libraries and the wiistero.mk (link order and --wrap options, included by the Makefile) into 
 etlib/ and checks the archive against the SHA-256 pinned in the script.
 See [WIISTERO_ISSUES.md](WIISTERO_ISSUES.md) for what was found in the library:
@@ -193,3 +193,5 @@ This runs the Phaser generator and the game's generator for each day and floor a
 ## Releases
 
 `.github/workflows/release.yml` builds `glimmerdeep.3dsx` in the `devkitpro/devkitarm` container (Wiistero is the pre-built pack, downloaded by `tools/fetch_wiistero.sh`). It runs when a GitHub release is published, attaching the `.3dsx` to the release, or manually (`workflow_dispatch`) with the app uploaded as a workflow artifact.
+
+**TURN relay for co-op.** To let players behind strict NATs connect, set the repository variable `TURN_CREDENTIALS_URL` (Settings > Secrets and variables > Actions > Variables) to the URL of the Phaser version's turn-credentials Worker (the value used for its `VITE_TURN_CREDENTIALS_URL`). The release workflow bakes only that URL into the build; the game fetches short-lived Cloudflare TURN credentials from it over HTTPS when co-op starts (`source/net/turn_credentials.cpp`) and adds them to the default STUN servers. If the variable is not set, or the Worker cannot be reached, co-op uses STUN only. For a local build, put `#define GD_TURN_CREDENTIALS_URL "https://your-worker.example/"` in `source/net/turn_config.hpp` (git-ignored).
