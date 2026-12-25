@@ -220,7 +220,7 @@ static bool netHostMayAdvance();
 static void netChangeFloor(int levelIndex, uint32_t seed);
 static bool skWaypoint(const RoomData& r, int fromX, int fromY, int toX, int toY, int& outX, int& outY);
 static void showFloorToast();
-static void triggerStarBomb(int x, int y, bool visualOnly = false);
+static void triggerStarBomb(int x, int y, bool visualOnly = false, bool opensSecretWalls = true);
 static void resetItemRoomState();
 static void triggerStarseed();
 static void onRoomClearedArtifacts();
@@ -305,6 +305,7 @@ static int s_burnFxMs = 0;
 static int s_doorCooldownMs = 0;
 static int s_roomEntryGraceMs = 0;
 static bool s_dailyRun = true;
+static uint32_t s_runDateNum = 0;
 static bool s_tutorialReturnToMenu = false;
 static uint32_t s_shopClosedFrame = 0;
 static bool s_attackLatch = false; // B was used on a menu/overlay: ignore it for attacks until released
@@ -1021,12 +1022,12 @@ static void advanceFloor() {
         // Daily runs chain the daily seeds like Phaser; random-seed runs derive each floor from their own seed
         if (netActive()) {
             // Co-op chains the daily seeds like Phaser's tryAdvanceLevel; the other peers follow through the host's start / world sync
-            const uint32_t coopSeed = getDailySeed(nextLvl);
+            const uint32_t coopSeed = getSeedForDate(s_runDateNum, nextLvl);
             Net::g_net.broadcastStart(coopSeed, nextLvl);
             netChangeFloor(nextLvl, coopSeed);
             return;
         }
-        uint32_t nextSeed = s_dailyRun ? getDailySeed(nextLvl) : deriveSeed(s_floor.seed, nextLvl + 1, 99);
+        uint32_t nextSeed = s_dailyRun ? getSeedForDate(s_runDateNum, nextLvl) : deriveSeed(s_floor.seed, nextLvl + 1, 99);
         generateFloor(s_floor, nextLvl, nextSeed);
         s_l7GateToastShown = false;
         bossOnNewFloor();
@@ -1082,7 +1083,7 @@ static void checkDoorTransitions(RoomData& r) {
         // Only the half of the one-tile gap facing away from the room transfers (the player must reach the arrow)
         if ((d.dir == 0 && py > d.y) || (d.dir == 1 && py < d.y) || (d.dir == 2 && px < d.x) || (d.dir == 3 && px > d.x)) continue;
         if (d.test) {
-            generateFloor(s_floor, 0, getDailySeed(0));
+            generateFloor(s_floor, 0, getSeedForDate(s_runDateNum, 0));
             s_dailyRun = true;
             s_l7GateToastShown = false;
             bossOnNewFloor();
@@ -1164,12 +1165,12 @@ static void onPlayerZeroHp() {
 }
 
 // fromBurn: the damage tick of a burn that started before the Titan Shroom; everything else is ignored while giant
-static void damagePlayer(int dmg, bool fromBurn = false, bool fromProjectile = false) {
+static void damagePlayer(int dmg, bool fromBurn = false, bool fromProjectile = false, bool ignoreGiant = false) {
     // Cheats only exist in singleplayer
     auto cm = netActive() ? CheatMode::off : g_save.settings().cheatMode;
     if (cm == CheatMode::immortal || cm == CheatMode::immortal_tester) return;
     if (s_player.invulnMs > 0 || s_roomEntryGraceMs > 0 || (s_player.dodgeMs > 0 && !(fromProjectile && s_lanceMs > 0)) || s_runEnding || s_player.downed) return;
-    if (hasStatus(s_player, StatusId::giant) && !fromBurn) return;
+    if (hasStatus(s_player, StatusId::giant) && !fromBurn && !ignoreGiant) return;
 
     int coreIdx = hasArtifact(s_player, "everheart_core");
     if (coreIdx >= 0) {
@@ -1242,6 +1243,7 @@ static void bossDrawEffects(const RoomData& r, int camX, int camY);
 static bool bossHitNyarArm(RoomData& r, int x, int y, int radius, int dmgQ4);
 static bool bossTryReflect(RoomData& r, Projectile& pr);
 static void bossPlayerMotion(int32_t& vx, int32_t& vy, int dt);
+static bool playerBodyBlocked(const RoomData& r, fx32 xFx, fx32 yFx);
 static bool bossPlayerLocked();
 
 static void detonateBombAt(RoomData& r, int bx, int by) {
@@ -2121,7 +2123,8 @@ static void gameSceneEnterImpl(bool tutorial, uint32_t seed, int levelIndex, boo
         s_player.inventory[0] = InventoryItem{};
         s_player.inventory[1] = InventoryItem{};
     }
-    s_dailyRun = (seed == getDailySeed(0));
+    s_runDateNum = getDailyDateNum();
+    s_dailyRun = (seed == getSeedForDate(s_runDateNum, 0));
     bossOnNewFloor();
     s_tutorialReturnToMenu = tutorial && g_scenes.tutorialReturnToMenu();
     s_l7GateToastShown = false;
@@ -2255,7 +2258,7 @@ void gameSceneUpdate() {
         if (g_input.touchInRect(rx, ry, rw, rh)) {
             g_audio.playSfx(SfxId::pickup);
             if (curRoom().isTestRoom) {
-                generateFloor(s_floor, 0, getDailySeed(0));
+                generateFloor(s_floor, 0, getSeedForDate(s_runDateNum, 0));
                 enterRoom(s_floor.startGx, s_floor.startGy, 5, 5);
                 showFloorToast();
             } else {
@@ -2444,8 +2447,8 @@ void gameSceneUpdate() {
         d.timerMs -= DT_MS;
         if (d.timerMs <= 0) {
             d.active = false;
-            if (d.visual) triggerStarBomb(d.x, d.y, true);
-            else detonateBombAt(curRoom(), d.x, d.y);
+            // The Decoy Plush blast hurts enemies and crates but must not open secret walls
+            triggerStarBomb(d.x, d.y, d.visual, false);
         }
     }
     for (int mIdx = 0; mIdx < MAX_METEORS; mIdx++) {

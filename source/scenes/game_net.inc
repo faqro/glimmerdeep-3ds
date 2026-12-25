@@ -611,12 +611,14 @@ static void netApplyEnemyHit(const NJson& ev) {
         e->hp = 0;
         e->alive = false;
         const auto* def = Data::findEnemy(e->defId);
-        enemyAddLoot(*r, LootKind::shard, e->x, e->y, nullptr, (def ? def->shardDrop : 2) + (s_floor.modifier == Data::LevelModifierId::greedy_shadows ? 1 : 0));
+        int baseShard = def ? def->shardDrop : 2;
+        int shardAmount = (baseShard > 0) ? scaleShardAmount(baseShard + (s_floor.modifier == Data::LevelModifierId::greedy_shadows ? 1 : 0)) : 0;
+        if (shardAmount > 0) enemyAddLoot(*r, LootKind::shard, e->x, e->y, nullptr, shardAmount);
         bool any = false;
         for (int i = 0; i < r->enemyCount; i++) any = any || r->enemies[i].alive;
         if (!any) {
             r->cleared = true;
-            r->doorsLocked = false;
+            if (!(s_floor.levelIndex == 6 && r->type == RoomType::boss)) r->doorsLocked = false;
         }
     }
 }
@@ -986,7 +988,7 @@ static void netApplyRoomState(RoomData& r, const NJson& s) {
     const bool prevLocked = r.doorsLocked;
     const bool prevBoss = r.bossDefeated;
     r.cleared = s.get("cleared").asBool(r.cleared);
-    r.doorsLocked = s.get("doorsLocked").asBool(r.doorsLocked);
+    r.doorsLocked = (s_floor.levelIndex == 6 && r.type == RoomType::boss) ? true : s.get("doorsLocked").asBool(r.doorsLocked);
     if (s.has("bossDefeated")) r.bossDefeated = s.get("bossDefeated").asBool(false);
     if (syncAnvilDoors()) {
         s_solidRoom = nullptr;
@@ -1004,6 +1006,17 @@ static void netApplyRoomState(RoomData& r, const NJson& s) {
             redrawSubScreen();
         }
         if (!prevBoss && r.bossDefeated) {
+            if (s_floor.levelIndex == 6 && r.type == RoomType::boss) {
+                for (int i = 0; i < r.enemyCount; i++) {
+                    EnemySpawn& m = r.enemies[i];
+                    if (!m.alive) continue;
+                    if (!m.isBoss) spawnBurst(m.x, m.y, 0xff8c1a, 5);
+                    m.alive = false;
+                    m.hp = 0;
+                }
+                for (auto& ch : s_bs.chunks) ch.active = false;
+            }
+            if (r.type == RoomType::boss) g_audio.playSfx(SfxId::boss_dead);
             g_audio.stopBossLaughLoop();
             g_audio.setMusicTrack(s_floor.levelIndex == 6 ? MusicTrack::darkcave : MusicTrack::normal);
             redrawSubScreen();
@@ -1316,13 +1329,13 @@ static void netApplyWorldSync(const NJson& sync) {
         if (!r) continue;
         const bool current = (r == &cur);
         const bool selfAuth = current && authHere;
-        const bool prevLocked = r->doorsLocked, prevSecret = r->secretRevealed;
+        const bool prevLocked = r->doorsLocked, prevSecret = r->secretRevealed, prevBoss = r->bossDefeated;
         r->visited = r->visited || rs.get("visited").asBool(false);
         r->secretRevealed = r->secretRevealed || rs.get("secretRevealed").asBool(false);
         r->puzzleSolved = r->puzzleSolved || rs.get("puzzleSolved").asBool(false);
         if (!selfAuth) {
             r->cleared = rs.get("cleared").asBool(r->cleared);
-            r->doorsLocked = rs.get("doorsLocked").asBool(r->doorsLocked);
+            r->doorsLocked = (s_floor.levelIndex == 6 && r->type == RoomType::boss) ? true : rs.get("doorsLocked").asBool(r->doorsLocked);
             r->bossDefeated = rs.get("bossDefeated").asBool(r->bossDefeated);
         }
         for (const NJson& ck : rs.get("brokenCrates").items()) netBreakCrateByKey(*r, ck.asString());
@@ -1352,6 +1365,12 @@ static void netApplyWorldSync(const NJson& sync) {
             if (prevLocked && !r->doorsLocked) g_audio.playSfx(SfxId::unlock);
             s_solidRoom = nullptr;
             buildRoomTilemap();
+            redrawSubScreen();
+        }
+        if (current && r->type == RoomType::boss && !prevBoss && r->bossDefeated) {
+            g_audio.playSfx(SfxId::boss_dead);
+            g_audio.stopBossLaughLoop();
+            g_audio.setMusicTrack(s_floor.levelIndex == 6 ? MusicTrack::darkcave : MusicTrack::normal);
             redrawSubScreen();
         }
     }

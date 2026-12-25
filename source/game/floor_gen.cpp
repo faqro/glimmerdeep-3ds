@@ -547,7 +547,8 @@ void generateLevel7(FloorData& out, int levelIndex, uint32_t floorSeed, SeededRa
             addLoot(room, LootKind::chest, 88, lootY, chestItemId, 1);
             room.loot[room.lootCount - 1].bonusItemId = bonus;
             std::snprintf(room.loot[room.lootCount - 1].uid, sizeof(room.loot[0].uid), "l7_ch_%d_%d", (int)room.gx, (int)room.gy);
-            if (rng.chance(0.45)) {
+            // 1/3 of the old 0.45 chance. Still one RNG call, so the rest of the floor stays the same.
+            if (rng.chance(0.45 / SHARD_YIELD_DIVISOR)) {
                 addLoot(room, LootKind::shard, 68, lootY, nullptr, 4);
                 std::snprintf(room.loot[room.lootCount - 1].uid, sizeof(room.loot[0].uid), "l7_sh_%d_%d", (int)room.gx, (int)room.gy);
             }
