@@ -2246,6 +2246,7 @@ static bool netReplayItemFx(const NJson& ev, const std::string& id, int x, int y
     else if (id == "moonmilk") { sfxPickup(); itemBurst(x, y, 0x70f8ff, 6); }
     else if (id == "starlight_brew") { sfxHeal(); itemBurst(x, y, 0x6ef3ff, 10); }
     else if (id == "starlight_flask") { sfxHeal(); itemBurst(x, y, 0xffe066, 14); }
+    else if (id == "firebreathing") { sfxHeal(); itemBurst(x, y, 0xff7a1a, 12); }
     else if (id == "everheart_elixir") { sfxHeal(); itemBurst(x, y, 0xff75c3, 12); }
     else if (id == "titan_shroom") { sfxUnlock(); itemBurst(x, y, 0xff9f1c, 14); }
     else if (id == "lucky_backpack") { sfxUnlock(); itemBurst(x, y, 0xffe066, 12); }

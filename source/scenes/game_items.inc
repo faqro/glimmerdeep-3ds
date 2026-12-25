@@ -304,7 +304,7 @@ static void useConsumable(int slotIdx) {
 
     // Effects shown to the other players as an `attack` event carrying the item id (the ones with positions send them below)
     static constexpr const char* kSharedFx[] = { "heartdew_potion", "fairy_dust", "moonmilk", "starlight_brew", "starlight_flask", "everheart_elixir",
-                                                  "titan_shroom", "lucky_backpack", "gravity_jar", "chrono_hourglass", "decoy_plush", "pocket_watch" };
+                                                  "titan_shroom", "lucky_backpack", "gravity_jar", "chrono_hourglass", "decoy_plush", "pocket_watch", "firebreathing" };
     for (const char* id : kSharedFx) {
         if (cid == id) netBroadcastItemFx(item.id);
     }
@@ -337,6 +337,13 @@ static void useConsumable(int slotIdx) {
         sfxHeal();
         itemBurst(px, py, 0x6ef3ff, 10);
         showToast("Starward: Deflecting bolts (15s)!", Gfx::COL_SKY);
+    } else if (cid == "firebreathing") {
+        addStatus(s_player, StatusId::fireproof, 300000);
+        s_player.statuses[(int)Data::StatusEffectId::burning].remainingMs = 0;
+        s_player.statuses[(int)Data::StatusEffectId::acid_burning].remainingMs = 0;
+        sfxHeal();
+        itemBurst(px, py, 0xff7a1a, 12);
+        showToast("Fireproof: immune to lava & acid (5m)!", Gfx::COL_ORANGE);
     } else if (cid == "starlight_flask") {
         setFullHp();
         addStatus(s_player, StatusId::starward, 15000);
