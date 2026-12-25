@@ -1089,7 +1089,6 @@ static void netUpdateSyncedProjectile(Projectile& pr, int dt) {
     const int px = toInt(pr.xFx), py = toInt(pr.yFx);
     if (s_player.downed) return;
     if (iDistSq(toInt(s_player.xFx) - px, toInt(s_player.yFx) - py) < 10 * 10) {
-        if (pr.burns) enemyAddPlayerStatus(Data::StatusEffectId::burning, 3000);
         pr.active = false;
         damagePlayer(pr.damage, false, true);
     }
