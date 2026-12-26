@@ -9,6 +9,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include "lite_feed.hpp"
 #include "wiistero/wiistero.hpp"
 
 namespace Net {
@@ -28,6 +29,7 @@ struct LobbyPlayer {
     bool ready = false;
     bool isHost = false;
     int64_t joinedAt = 0; // ms since the epoch, 0 for the original host (earliest joiner becomes host after a migration)
+    Lite::Caps caps;
 };
 
 // Skins (PLAYER_PALETTES in the Phaser data/palettes.ts)
@@ -148,6 +150,10 @@ private:
     int relaySeq_ = 0;
     int relaysUp_ = 0;
     int64_t nextHeartbeatMs_ = 0;
+    Lite::Sender lite_; // paces what lite peers (the DS) get from us
+    Lite::Caps localCaps() const;
+    void announceLinks();
+    void sendFeed(int ch, const Json& data);
     std::vector<std::string> logLines_;
     FILE* logFile_ = nullptr;
     bool rejoining_ = false;
@@ -165,7 +171,8 @@ private:
     Json lobbyJson(const LobbyPlayer& p) const;
     static LobbyPlayer lobbyFrom(const Json& j, const std::string& peerId);
     void sendChannel(int ch, const Json& data, const std::string& target, bool alwaysRelayBroadcast);
-    void sendRelay(int ch, const Json& data, const std::string& to, const std::string& from, const std::string& excludePeer);
+    void sendRelay(int ch, const Json& data, const std::string& to, const std::string& from, const std::string& excludePeer,
+                   bool directCopy = false);
     void sendRelayPeerLeft(const std::string& leftId, const std::string& excludePeer);
     bool markSeenRelay(const std::string& id);
     void dispatch(int ch, const Json& data, const std::string& fromPeer, bool viaRelay);

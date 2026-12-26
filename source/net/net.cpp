@@ -19,7 +19,7 @@ Session g_net;
 
 namespace {
 
-constexpr const char* APP_ID = "glimmerdeep-roguelike-v3"; // MultiplayerSystem.ts APP_ID
+constexpr const char* APP_ID = "glimmerdeep-roguelike-v4"; // MultiplayerSystem.ts APP_ID
 constexpr int64_t HEARTBEAT_INTERVAL_MS = 3000;
 constexpr int64_t PEER_STALE_TIMEOUT_MS = 12000;
 constexpr int64_t REJOIN_RETRY_MS = 3000;
@@ -304,6 +304,7 @@ void Session::teardownRoom() {
     seenRelay_.clear();
     seenRelayOrder_.clear();
     relaysUp_ = 0;
+    lite_.clear();
 }
 
 void Session::disconnect() {
@@ -395,6 +396,7 @@ Json Session::lobbyJson(const LobbyPlayer& p) const {
     j.set("ready", p.ready);
     j.set("isHost", p.isHost);
     j.set("joinedAt", p.joinedAt);
+    Lite::writeCaps(j, p.peerId == localPeerId ? localCaps() : p.caps);
     return j;
 }
 
@@ -592,8 +594,12 @@ bool Session::markSeenRelay(const std::string& id) {
     return true;
 }
 
-void Session::sendRelay(int ch, const Json& data, const std::string& to, const std::string& from, const std::string& excludePeer) {
+void Session::sendRelay(int ch, const Json& data, const std::string& to, const std::string& from, const std::string& excludePeer,
+                        bool directCopy) {
     if (!relayAct_.valid() || directPeers_.empty()) return;
+    const std::vector<std::string> targets = Lite::relayTargets(localPeerId, false, directPeers_, Lite::capsOf(players, localPeerId),
+                                                                from, to, excludePeer, directCopy);
+    if (targets.empty()) return;
     char idbuf[96];
     std::snprintf(idbuf, sizeof(idbuf), "%s_%d_%lld", from.c_str(), ++relaySeq_, (long long)epochMs());
     const std::string id = idbuf;
@@ -605,13 +611,33 @@ void Session::sendRelay(int ch, const Json& data, const std::string& to, const s
     env.set("ttl", 3);
     env.set("ch", channelName(ch));
     env.set("data", data);
-    if (to != "*" && directPeers_.count(to)) {
-        relayAct_.sendTo(to, env);
-        return;
-    }
-    for (const auto& dp : directPeers_) {
-        if (dp != excludePeer) relayAct_.sendTo(dp, env);
-    }
+    for (const auto& dp : targets) relayAct_.sendTo(dp, env);
+}
+
+// Others route relayed messages by who is directly connected to whom
+Lite::Caps Session::localCaps() const {
+    Lite::Caps c;
+    c.hasLinks = true;
+    c.links.assign(directPeers_.begin(), directPeers_.end());
+    return c;
+}
+
+void Session::announceLinks() {
+    if (LobbyPlayer* me = self()) sendChannel(CH_LOBBY, lobbyJson(*me), "", true);
+}
+
+// Full-rate peers get `data` as before; lite peers (the DS) their own trimmed, paced copy
+void Session::sendFeed(int ch, const Json& data) {
+    if (!room_ || !act_[ch].valid()) return;
+    const Lite::Feed feed = ch == CH_PSTATE ? Lite::Feed::player
+                            : ch == CH_RSYNC ? Lite::Feed::room
+                            : ch == CH_WSYNC ? Lite::Feed::world
+                                             : Lite::Feed::none; // lite peers draw no remote attacks
+    const bool split = Lite::sendSplit(
+        lite_, feed, act_[ch], data, players, localPeerId, directPeers_, nowMs(),
+        [&](const std::string& to) { sendRelay(ch, data, to, localPeerId, ""); },
+        [&](const std::string& to, const Json& out) { sendChannel(ch, out, to, false); });
+    if (!split) sendChannel(ch, data, "", false);
 }
 
 void Session::sendRelayPeerLeft(const std::string& leftId, const std::string& excludePeer) {
@@ -627,7 +653,7 @@ void Session::sendChannel(int ch, const Json& data, const std::string& target, b
         return;
     }
     act_[ch].send(data);
-    if (alwaysRelayBroadcast || players.size() > directPeers_.size() + 1) sendRelay(ch, data, "*", localPeerId, "");
+    if (alwaysRelayBroadcast || players.size() > directPeers_.size() + 1) sendRelay(ch, data, "*", localPeerId, "", true);
 }
 
 void Session::broadcastLobbySelf(bool ready) {
@@ -660,7 +686,7 @@ void Session::sendStartToPeer(const std::string& peer, uint32_t seed, int levelI
 }
 
 void Session::broadcastPlayerState(const Json& state) {
-    if (mode != Mode::solo) sendChannel(CH_PSTATE, state, "", false);
+    if (mode != Mode::solo) sendFeed(CH_PSTATE, state);
 }
 void Session::broadcastWorldSync(const Json& sync) {
     if (mode != Mode::host) return;
@@ -668,13 +694,13 @@ void Session::broadcastWorldSync(const Json& sync) {
     Json roster = Json::array();
     for (const auto& p : players) roster.push(lobbyJson(p));
     out.set("lobbyPlayers", roster);
-    sendChannel(CH_WSYNC, out, "", false);
+    sendFeed(CH_WSYNC, out);
 }
 void Session::broadcastRoomSync(const Json& sync) {
-    if (mode != Mode::solo) sendChannel(CH_RSYNC, sync, "", false);
+    if (mode != Mode::solo) sendFeed(CH_RSYNC, sync);
 }
 void Session::broadcastAttack(const Json& ev) {
-    if (mode != Mode::solo) sendChannel(CH_ATTACK, ev, "", false);
+    if (mode != Mode::solo) sendFeed(CH_ATTACK, ev);
 }
 void Session::broadcastInteract(const Json& ev) {
     if (mode != Mode::solo) sendChannel(CH_INTERACT, ev, "", false);
@@ -709,6 +735,7 @@ void Session::dispatch(int ch, const Json& data, const std::string& from, bool v
             rejoining_ = false;
             break;
         case CH_PSTATE:
+            lite_.seePlayerState(from, data);
             if (onRemotePlayerState) onRemotePlayerState(data, from);
             break;
         case CH_WSYNC:
@@ -750,6 +777,8 @@ void Session::handleLobby(const Json& info, const std::string& from) {
     LobbyPlayer full = lobbyFrom(info, from);
     LobbyPlayer* existing = findPlayer(from);
     const bool isNew = existing == nullptr;
+    if (existing) full.caps = existing->caps;
+    Lite::readCaps(info, full.caps);
     if (existing) *existing = full;
     else players.push_back(full);
 
@@ -793,12 +822,9 @@ void Session::handleRelay(const Json& env, const std::string& ctxPeer) {
     if (to != localPeerId && ttl > 1 && relayAct_.valid()) {
         Json next = env;
         next.set("ttl", ttl - 1);
-        if (to != "*" && directPeers_.count(to)) {
-            relayAct_.sendTo(to, next);
-        } else {
-            for (const auto& dp : directPeers_) {
-                if (dp != ctxPeer && dp != from) relayAct_.sendTo(dp, next);
-            }
+        for (const auto& dp : Lite::relayTargets(localPeerId, false, directPeers_, Lite::capsOf(players, localPeerId), from, to,
+                                                 ctxPeer, false)) {
+            if (dp != from) relayAct_.sendTo(dp, next);
         }
     }
 }
@@ -808,7 +834,7 @@ void Session::handlePeerJoin(const std::string& peerId) {
     lastSeen_[peerId] = nowMs();
     connectionError.clear();
     log("peer joined %.8s", peerId.c_str());
-    if (LobbyPlayer* me = self()) sendChannel(CH_LOBBY, lobbyJson(*me), peerId, false);
+    announceLinks();
     // Share the other known peers with the newly connected one
     for (const auto& p : players) {
         if (p.peerId != localPeerId && p.peerId != peerId) sendRelay(CH_LOBBY, lobbyJson(p), peerId, p.peerId, "");
@@ -821,6 +847,7 @@ void Session::handlePeerLeaveRoom(const std::string& peerId) {
     directPeers_.erase(peerId);
     if (!directPeers_.empty()) sendRelayPeerLeft(peerId, peerId);
     handlePeerLeave(peerId);
+    announceLinks();
 }
 
 void Session::syncRosterFromHost(const Json& lobbyPlayers) {
@@ -838,8 +865,10 @@ void Session::syncRosterFromHost(const Json& lobbyPlayers) {
             ex->name = f.name;
             ex->paletteId = f.paletteId;
             ex->ready = f.ready;
+            Lite::readCaps(lp, ex->caps);
         } else if ((int)players.size() < MAX_PLAYERS) {
             players.push_back(lobbyFrom(lp, pid));
+            Lite::readCaps(lp, players.back().caps);
         }
     }
     std::vector<std::string> gone;
@@ -859,6 +888,7 @@ void Session::handlePeerLeave(const std::string& peerId) {
     players.erase(std::remove_if(players.begin(), players.end(), [&](const LobbyPlayer& p) { return p.peerId == peerId; }), players.end());
     lastSeen_.erase(peerId);
     directPeers_.erase(peerId);
+    lite_.forget(peerId);
     if (onPeerLeft) onPeerLeft(peerId, had ? &leavingCopy : nullptr);
 
     if (had && leavingCopy.isHost && !players.empty()) {
@@ -887,8 +917,9 @@ void Session::handlePeerLeave(const std::string& peerId) {
 void Session::heartbeat() {
     if (!room_) return;
     const int64_t now = nowMs();
+    bool linksChanged = false;
     for (const auto& peerId : room_->getPeers()) {
-        directPeers_.insert(peerId);
+        linksChanged |= directPeers_.insert(peerId).second;
         if (!findPlayer(peerId)) {
             if (LobbyPlayer* me = self()) sendChannel(CH_LOBBY, lobbyJson(*me), peerId, false);
         }
@@ -908,6 +939,7 @@ void Session::heartbeat() {
         directPeers_.erase(s);
         handlePeerLeave(s);
     }
+    if (linksChanged || !stale.empty()) announceLinks();
 }
 
 } // namespace Net
