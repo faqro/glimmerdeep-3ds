@@ -223,7 +223,8 @@ static void netSetupCallbacks();
 static bool netDownedFrame(int dt);
 static int netUpdateFollowerEnemies(RoomData& r, int dt);
 static void netUpdateSyncedProjectile(Projectile& pr, int dt);
-static bool netHostMayAdvance();
+static bool netMayAdvance();
+static bool netLivingPlayersIn(int gx, int gy);
 static void netChangeFloor(int levelIndex, uint32_t seed);
 static bool skWaypoint(const RoomData& r, int fromX, int fromY, int toX, int toY, int& outX, int& outY);
 static void showFloorToast();
@@ -928,6 +929,11 @@ static void enterRoomPx(int gx, int gy, int spawnX, int spawnY) {
     if (spawnsEnemies) {
         bool hasAlive = false;
         bool spawnedIn = false;
+        // No spawn-in for enemies a teammate has already fought
+        bool spawnIn = firstVisit && !r.engaged;
+        for (int i = 0; i < r.enemyCount; i++) {
+            if (!r.enemies[i].alive || r.enemies[i].hp < r.enemies[i].maxHp) spawnIn = false;
+        }
         for (int i = 0; i < r.enemyCount; i++) {
             EnemySpawn& e = r.enemies[i];
             if (!e.alive) continue;
@@ -940,7 +946,7 @@ static void enterRoomPx(int gx, int gy, int spawnX, int spawnY) {
             else if (std::string_view(e.defId) != "tutorial_dummy") g_save.discoverEnemy(e.defId);
             e.spawnInMs = 0;
             const bool nyarBoss = e.isBoss && s_floor.levelIndex == 6; // Nyarlathotep has his own summon sequence, never a spawn-in
-            if (firstVisit && !nyarBoss && std::string_view(e.defId) != "tutorial_dummy") {
+            if (spawnIn && !nyarBoss && std::string_view(e.defId) != "tutorial_dummy") {
                 e.spawnInMs = e.isBoss ? BOSS_SPAWN_IN_MS : ENEMY_SPAWN_IN_MS;
                 spawnedIn = true;
             }
@@ -2080,6 +2086,7 @@ static void gameSceneEnterImpl(bool tutorial, uint32_t seed, int levelIndex, boo
     s_remote.clear();
     s_netDisconnected.clear();
     s_netRestartPending = false;
+    s_netPortalRequested = false;
     s_mpFloorSeed = seed;    s_mpPstateMs = s_mpRsyncMs = 0;
     s_mpWsyncMs = 0;
     s_netWasAuthority = true;

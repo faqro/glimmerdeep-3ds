@@ -14,10 +14,9 @@ Port of [the original game built in Phaser](https://github.com/faqro/glimmerdeep
 
 ## Build
 
-Co-op uses [Wiistero](https://github.com/faqro/wiistero) (release 0.27.0a9), a Trystero-compatible WebRTC client. The game links the **pre-built** 3ds-armv6k pack that
-[faqro/wiistero-homebrew](https://github.com/faqro/wiistero-homebrew/releases/tag/v0.27.0a9) publishes for each release; it is not compiled here. Download it once; this unpacks the
-headers, the static libraries and the wiistero.mk (link order and --wrap options, included by the Makefile) into 
-etlib/ and checks the archive against the SHA-256 pinned in the script.
+Co-op uses [Wiistero](https://github.com/faqro/wiistero) (release 0.27.0a10), a Trystero-compatible WebRTC client. The game links the **pre-built** 3ds-armv6k pack that
+[faqro/wiistero-homebrew](https://github.com/faqro/wiistero-homebrew/releases/tag/v0.27.0a10) publishes for each release; it is not compiled here. Download it once; this unpacks the
+headers, the static libraries and the wiistero.mk (link order and --wrap options, included by the Makefile) into `netlib/` and checks the archive against the SHA-256 pinned in the script.
 See [WIISTERO_ISSUES.md](WIISTERO_ISSUES.md) for what was found in the library:
 
 ```powershell
@@ -113,7 +112,7 @@ host migration) over [Wiistero](https://github.com/faqro/wiistero).
 - **CREATE CO-OP** shows a 4-letter code; friends enter it under **JOIN CO-OP** (3DS keyboard) or in the browser's lobby. Everyone presses READY, the host presses START RUN.
 - **NAME / SKIN / NET** set your name, your skin (one of the eight classic skins; the player sprite is drawn in it) and the signaling backend (Nostr or MQTT). The setting only chooses which backend goes first: if its relays are unreachable (3 s) or a joining client finds no host (10 s), the other backend is tried automatically, like the browser lobby, before the lobby reports a failure. The TRY MQTT/NOSTR button switches by hand.
 - In a run: teammates are drawn in the same room; the earliest-joined player in a room simulates its enemies, the others follow and send their damage to that player (the Phaser rules). Loot,
-  crates, shop purchases, healing pillars, floor changes (the host takes the portal once the others are in the boss room), downed players, revives (Revive Totem, Necromancy Altar, pillars, boss
+  crates, shop purchases, healing pillars, floor changes (any living player takes the portal once all of them are in the boss room), downed players (who stay down on the next floor until revived), revives (Revive Totem, Necromancy Altar, pillars, healing shrines, boss
   defeat) and "everyone is down" game over are shared. Teammates' weapon attacks (swings, thrusts, whips and shots, including the syringe) are replayed visually from their `attack` events; the
   damage itself still arrives as `enemy_hit` messages. Teammates are drawn with the skin they picked (all classic and DLC skins) and their pet follows them, both exactly as in the browser (including the reacting cloth cape of the Raider and Emperor skins); a 3DS can only
   choose the classic skins and has no pet of its own. The art comes from `romfs/gfx/skins.dat` and `source/gfx/skin_art.hpp`, regenerated from the Phaser sources by `tools/export_assets.mjs`

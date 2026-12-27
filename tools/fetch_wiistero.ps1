@@ -4,8 +4,8 @@
 # To change version: set $tag and $sha256 (the `archive.sha256` field of the release's wiistero-<version>-3ds-armv6k.pack.json).
 param([switch]$Force)
 $ErrorActionPreference = 'Stop'
-$tag = 'v0.27.0a9'
-$sha256 = '30b4c4973a7cdeb9c24d46c66dbe02bd741073f701a719890e8bf0fac28e59d4'
+$tag = 'v0.27.0a10'
+$sha256 = 'ba84f22ae30d6bfc82013650e23ca9c314d29ec5515b76b8295e4b36fe4d17b9'
 $repo = 'https://github.com/faqro/wiistero-homebrew'
 
 $version = $tag.TrimStart('v')

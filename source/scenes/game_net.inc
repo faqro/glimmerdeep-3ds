@@ -104,6 +104,7 @@ static bool s_mpEnding = false;
 static std::map<std::string, std::pair<int, NJson>> s_netDisconnected;
 // Client side: the host's `start` arrived after a rejoin; the run is restarted from netUpdate, never from inside the network callback
 static bool s_netRestartPending = false;
+static bool s_netPortalRequested = false; // host: a teammate took the exit portal
 static bool s_netRestartHasRestore = false;
 static uint32_t s_netRestartSeed = 0;
 static int s_netRestartLevel = 0;
@@ -915,18 +916,25 @@ static void netApplyProjectiles(RoomData& r, const NJson& list) {
 static void netApplyEnemyList(RoomData& r, const NJson& list, bool current, bool detectHits = false) {
     for (int i = 0; i < r.enemyCount; i++) {
         EnemySpawn& e = r.enemies[i];
-        if (!e.alive) continue;
+        // Away from its room a boss is only listed once someone has fought it, and its defeat arrives as bossDefeated
+        const bool awayBoss = e.isBoss && !current;
+        if (!e.alive && !awayBoss) continue;
         const NJson* es = nullptr;
         for (const NJson& cand : list.items()) {
             if (cand.get("uid").asString() == e.uid) { es = &cand; break; }
         }
         if (!es || !es->get("alive").asBool(true) || es->get("hp").asNumber(1) <= 0) {
+            if (awayBoss) continue;
             if (current) spawnBurst(toInt(e.xFx), toInt(e.yFx), 0xffe066, 6);
             e.alive = false;
             e.hp = 0;
             continue;
         }
         const int16_t newHp = (int16_t)std::lround(es->get("hp").asNumber(e.hp / 4.0) * 4.0);
+        if (e.isBoss) {
+            e.alive = true;
+            r.bossFought = true;
+        }
         if (detectHits && current) {
             // Compared with the last hp an rsync announced (the slower wsync may have restored an older value in between)
             if (newHp < (s_netSyncedHp[i] >= 0 ? s_netSyncedHp[i] : e.hp)) {
@@ -948,6 +956,7 @@ static void netApplyEnemyList(RoomData& r, const NJson& list, bool current, bool
             s_netTgtY[i] = y;
             s_netTgtValid[i] = true;
         } else {
+            if (std::abs(x - e.x) > 2 || std::abs(y - e.y) > 2) r.engaged = true;
             e.x = (int16_t)x;
             e.y = (int16_t)y;
             e.xFx = toFx(x);
@@ -1288,6 +1297,8 @@ static bool netOnLocalZeroHp() {
     if (!netActive()) return false;
     s_player.hp = 0;
     s_player.hpQuarter = 0;
+    // A downed player stops being the room authority, so leaving to spectate would no longer save the room
+    if (netIsRoomAuthority()) saveRoomEnemyPositions(curRoom());
     s_player.downed = true;
     s_player.dodgeMs = 0;
     s_player.invulnMs = 0;
@@ -1382,6 +1393,9 @@ static void netHandleInteract(const NJson& ev, const std::string& from) {
             r->healingPillars[idx].used = true;
             if (r == &curRoom()) buildRoomTilemap();
         }
+    } else if (kind == "portal") {
+        // Acted on in netUpdate: the floor must not change from inside the network callback
+        if (Net::g_net.mode == Net::Mode::host && r && r->type == RoomType::boss && r->bossDefeated) s_netPortalRequested = true;
     } else if (kind == "anvil_use" && r) {
         r->anvilUsed = true;
     } else if (kind == "buy" && r) {
@@ -1456,10 +1470,6 @@ static void netChangeFloor(int levelIndex, uint32_t seed) {
     s_mpFloorSeed = seed;
     s_l7GateToastShown = false;
     bossOnNewFloor();
-    if (s_player.downed) {
-        s_player.downed = false;
-        s_player.hp = (int16_t)std::max(1, s_player.maxHp / 2);
-    }
     for (auto& kv : s_remote) kv.second.placed = false;
     s_initialSpawnPending = true;
     if (levelIndex == 6) enterRoomPx(s_floor.startGx, s_floor.startGy, 64, 72);
@@ -1551,11 +1561,12 @@ static NJson netBuildWorldSync() {
     for (int y = 0; y < GRID_SIZE; y++) {
         for (int x = 0; x < GRID_SIZE; x++) {
             RoomData& r = s_floor.rooms[y][x];
-            if (!r.exists || !r.visited) continue;
+            // Rooms only a teammate has fought in are sent too, or everyone else would meet their enemies fresh
+            if (!r.exists || (!r.visited && !r.engaged && !r.bossFought)) continue;
             NJson o = NJson::object();
             o.set("gx", x);
             o.set("gy", y);
-            o.set("visited", true);
+            o.set("visited", r.visited);
             o.set("cleared", r.cleared);
             o.set("doorsLocked", r.doorsLocked);
             o.set("secretRevealed", r.secretRevealed);
@@ -1581,6 +1592,7 @@ static NJson netBuildWorldSync() {
             for (int i = 0; i < r.enemyCount; i++) {
                 const EnemySpawn& e = r.enemies[i];
                 if (!r.enemies[i].uid[0]) continue;
+                if (e.isBoss && (!r.bossFought || !e.alive)) continue; // an untouched boss would pass for a fought one
                 NJson eo = NJson::object();
                 eo.set("uid", e.uid);
                 eo.set("x", e.alive ? toInt(e.xFx) : (int)e.x);
@@ -1938,6 +1950,15 @@ static void netUpdate(int dt) {
         s_netFollowerView = false;
         return;
     }
+    if (s_netPortalRequested) {
+        s_netPortalRequested = false;
+        const RoomData& boss = s_floor.rooms[s_floor.bossGy][s_floor.bossGx];
+        if (!s_mpEnding && boss.bossDefeated && netLivingPlayersIn(s_floor.bossGx, s_floor.bossGy)) {
+            g_audio.playSfx(SfxId::unlock);
+            advanceFloor();
+            return;
+        }
+    }
     netUpdateRemoteSlashes(dt);
     for (auto& cb : s_netCbSteps) {
         if (!cb.active) continue;
@@ -2211,20 +2232,27 @@ static void netBroadcastHeldAttack(int dt) {
 }
 
 // Only the host takes the exit portal, and only once every teammate that is still up stands in the boss room
-static bool netHostMayAdvance() {
-    if (!netActive()) return true;
-    if (Net::g_net.mode != Net::Mode::host) {
-        showToast("Waiting for host at portal...", Gfx::COL_MINT);
-        return false;
-    }
+// Downed players aren't waited for
+static bool netLivingPlayersIn(int gx, int gy) {
+    if (!s_player.downed && (s_player.gx != gx || s_player.gy != gy)) return false;
     for (const auto& kv : s_remote) {
         const RemotePlayer& rp = kv.second;
-        if (!rp.downed && (rp.gx != s_floor.bossGx || rp.gy != s_floor.bossGy)) {
-            showToast("Waiting for teammates in Boss Room!", Gfx::COL_YELLOW);
-            return false;
-        }
+        if (!rp.downed && (rp.gx != gx || rp.gy != gy)) return false;
     }
     return true;
+}
+
+// Anyone alive can take the exit portal once every living player is in the boss room; the host is the one that changes the floor
+static bool netMayAdvance() {
+    if (!netActive()) return true;
+    const RoomData& r = curRoom();
+    if (!netLivingPlayersIn(r.gx, r.gy)) {
+        showToast("Waiting for teammates in Boss Room!", Gfx::COL_YELLOW);
+        return false;
+    }
+    if (Net::g_net.mode == Net::Mode::host) return true;
+    Net::g_net.broadcastInteract(netInteractBase("portal", r.gx, r.gy));
+    return false;
 }
 
 static void netOnPillarUse(RoomData& r, int idx) {

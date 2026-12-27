@@ -224,6 +224,8 @@ struct RoomData {
     bool doorsLocked = false;
     bool secretRevealed = false;
     bool bossDefeated = false;
+    bool engaged = false;   // a teammate has already had these enemies moving, so they don't spawn in again
+    bool bossFought = false; // the boss entry holds real health and position: re-entering must not rebuild it
     bool healingUsed = false;
     bool chamberShrine = false; // floor 7 chest chambers also hold a healing shrine (uses healingUsed)
     uint8_t merchantId = 0; // which of the 5 merchants (Mimi, Bram, Odette, Gus, Pip) runs this shop
