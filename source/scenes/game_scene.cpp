@@ -196,6 +196,7 @@ static void netOnBlockMoved(int idx, int ntx, int nty);
 static void netOnBlocksReset();
 static void netOnPuzzle(const RoomData& r, const char* part, int value);
 static void netOnSecret(const RoomData& r, const char* what);
+static bool netHostGust(int gx, int gy);
 static bool netRedirectEnemyDamage(RoomData& r, EnemySpawn& e, int dmgQ4, int knockAng);
 static bool netOnLocalZeroHp();
 static bool netReviveAlly(const char* itemId, int amountHp, bool all);

@@ -70,7 +70,7 @@ struct RemotePlayer {
     int hitFlashMs = 0;
     int burnFxMs = 0;
     int cometMs = 0, cometAccumMs = 0; // this player's Tiny Comet dash: a spark trail behind them while it runs
-    bool sluggish = false, burning = false, acidBurning = false, giant = false, warded = false;
+    bool sluggish = false, burning = false, acidBurning = false, giant = false, warded = false, chilled = false;
     bool eyeHeld = false;
     // Their held / timed weapon effects, replayed for show
     PrismBeam prism;              // Prism Wand charge + beam
@@ -311,6 +311,13 @@ static void netOnSecret(const RoomData& r, const char* what) {
     Net::g_net.broadcastInteract(j);
 }
 
+// True when this peer times the gusts (the host); it tells the others that room gx, gy is gusting
+static bool netHostGust(int gx, int gy) {
+    if (Net::g_net.mode != Net::Mode::host) return false;
+    Net::g_net.broadcastInteract(netInteractBase("gust", gx, gy));
+    return true;
+}
+
 // A teammate's puzzle progress. Values are the full state, so a missed step is repaired by the next one.
 static void netApplyPuzzle(RoomData& r, const std::string& part, int value) {
     if (r.puzzleSolved) return;
@@ -517,6 +524,7 @@ static NJson netBuildPlayerState(float vx, float vy, bool withShots = false) {
         st.push(s);
     }
     j.set("statusEffects", st);
+    if (s_playerWindSlowMs > 0) j.set("chilled", true);
     j.set("inExitReady", false);
     const bool moving = vx * vx + vy * vy > 25.0f;
     j.set("animState", s_player.downed ? "downed" : s_player.dodgeMs > 0 ? "dodge" : moving ? "walk" : "idle");
@@ -577,6 +585,7 @@ static void netApplyPlayerState(const NJson& st, const std::string& peer) {
     if (rp.placed && !wasDowned && rp.hp < prevHp) rp.hitFlashMs = 120;
     rp.maxHp = (int)st.get("maxHp").asInt(16);
     rp.sluggish = rp.burning = rp.acidBurning = rp.giant = rp.warded = false;
+    rp.chilled = st.get("chilled").asBool(false);
     for (const NJson& s : st.get("statusEffects").items()) {
         if (s.get("remainingMs").asNumber(0) <= 0) continue;
         const std::string sid = s.get("id").asString("");
@@ -1437,6 +1446,8 @@ static void netHandleInteract(const NJson& ev, const std::string& from) {
             }
         }
         redrawSubScreen();
+    } else if (kind == "gust") {
+        if (s_floor.levelIndex == 1 && r == &curRoom()) worldApplyWindGust();
     } else if (kind == "block_reset" && r) {
         for (int i = 0; i < r->puzzle.blockCount; i++) {
             r->puzzle.blocks[i].tx = r->puzzle.blocks[i].initialTx;
@@ -2065,6 +2076,7 @@ static bool netDownedFrame(int dt) {
     }
     RoomData& r = curRoom();
     // Everything already in flight keeps playing, and the room's enemies keep following the authority
+    worldUpdateWeather(warpDt(dt)); // a downed host still times everyone's gusts
     wUpdateTimers(r);
     if (s_timeWarpMs > 0) s_timeWarpMs = std::max(0, s_timeWarpMs - dt);
     const int pdt = warpDt(dt);
@@ -2173,7 +2185,9 @@ static void netDrawRemotePlayers(int camX, int camY, uint32_t restoreTint) {
         const bool flames = useSkin && rp.skin == FLAMES_SKIN && !rp.downed;
         if (rp.trails && rp.trailLive && !rp.downed && useSkin) netDrawCape(rp, camX, camY, (int64_t)s_fxClockMs);
         if (flames) netDrawFlames(rp, camX, camY, (int64_t)s_fxClockMs, 0);
-        Gfx::g_renderer.setPlayerTintRgb(rp.sluggish && !rp.downed ? 0x55ff88 : (rp.acidBurning && !rp.downed ? 0xc3f58a : rp.burning && !rp.downed ? 0xffbe85 : (useSkin || rp.tint == 0xFFFFFF ? 0 : rp.tint)));
+        // Same status colours, in the same order, as the local player's; otherwise the player's own tint
+        const uint32_t statusTint = rp.downed ? 0 : rp.acidBurning ? 0xc3f58a : rp.burning ? 0xffbe85 : rp.chilled ? 0x7dd3fc : rp.sluggish ? 0x55ff88 : 0;
+        Gfx::g_renderer.setPlayerTintRgb(statusTint ? statusTint : (useSkin || rp.tint == 0xFFFFFF ? 0 : rp.tint));
         Gfx::g_renderer.drawTopPlayer((int)std::lround(rp.x) - camX, (int)std::lround(rp.y) - camY, frame, rp.flipX, rp.hitFlashMs > 0, rp.giant && !rp.downed, rp.skin);
                 if (flames) netDrawFlames(rp, camX, camY, (int64_t)s_fxClockMs, 1);
         if (rp.warded && !rp.downed) Gfx::g_renderer.drawTopWardRing((int)std::lround(rp.x) - camX, (int)std::lround(rp.y) - camY);
