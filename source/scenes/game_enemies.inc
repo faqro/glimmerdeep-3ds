@@ -309,7 +309,7 @@ static void updateBossSupplyDrops(RoomData& r, int dt) {
 static void damageEnemy(RoomData& r, EnemySpawn& e, int dmgQ4, int16_t knockAng, bool melee) {
     if (!e.alive) return;
     if (e.spawnInMs > 0) return;
-    if (netRedirectEnemyDamage(r, e, dmgQ4)) return;
+    if (netRedirectEnemyDamage(r, e, dmgQ4, knockAng)) return;
     s_runHurtEnemy = true;
     if (melee) {
         if (e.bubbledMs > 0) enemyPopBubble(e);

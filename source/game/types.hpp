@@ -146,7 +146,7 @@ struct LootSpawn {
     const char* bonusItemId = nullptr; // chest-only extra item dropped beside the main reward
     int16_t uses = 0;                  // item loot: remaining uses (0 = full)
     int16_t iconIdx = -1;              // render cache of the item icon cell (-1 = not resolved yet)
-    char uid[24] = {};                 // Phaser loot uid (chest_<gx>_<gy>, drop_..., sh_...): the key of the co-op pickup / drop events
+    char uid[32] = {};                 // Phaser loot uid (chest_<gx>_<gy>, drop_..., sh_...): the key of the co-op pickup / drop events
 };
 
 struct ShopStockItem {
@@ -295,6 +295,7 @@ struct Projectile {
     int16_t angle = 0;
     int16_t projSpriteIdx = 0;
     uint8_t pal = 0;
+    int8_t healAmount = 0; // co-op syringe: heals the first teammate it reaches
     bool smallScale = false;
     bool bubbled = false;
     int16_t frozenMs = 0; // Chrono Hourglass: enemy projectile hangs in place (still hurts on contact) until this runs out

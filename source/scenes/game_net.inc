@@ -70,8 +70,18 @@ struct RemotePlayer {
     int hitFlashMs = 0;
     int burnFxMs = 0;
     int cometMs = 0, cometAccumMs = 0; // this player's Tiny Comet dash: a spark trail behind them while it runs
-    bool sluggish = false, burning = false, acidBurning = false, giant = false;
+    bool sluggish = false, burning = false, acidBurning = false, giant = false, warded = false;
     bool eyeHeld = false;
+    // Their held / timed weapon effects, replayed for show
+    PrismBeam prism;              // Prism Wand charge + beam
+    int laserMs = 0;              // Haunter's Eye: held while their attacks keep arriving
+    int16_t laserAngle = 0, laserRange = 0;
+    int echoMs = 0;               // Echo Dagger sonic waves
+    int16_t echoX = 0, echoY = 0, echoAngle = 0;
+    uint8_t nSkels = 0;           // Black Staff skeletons
+    int16_t skTx[MAX_SKELETONS] = {}, skTy[MAX_SKELETONS] = {};
+    float skX[MAX_SKELETONS] = {}, skY[MAX_SKELETONS] = {};
+    bool skFlip[MAX_SKELETONS] = {};
     uint32_t tint = 0xFFFFFF;
     int64_t lastRecvMs = 0;
     NJson raw;
@@ -106,6 +116,7 @@ static void netResetTargets() {
 }
 
 static void netUpdateRemoteSlashes(int dt);
+static void netTickRemoteFx(RemotePlayer& rp, int dt);
 static void netUpdateVisualProjectile(Projectile& pr, RoomData& r);
 static bool netActive() { return s_mp && Net::g_net.mode != Net::Mode::solo; }
 static int64_t netNowMs() { return (int64_t)osGetTime(); }
@@ -284,6 +295,43 @@ static void netBreakCrateByKey(RoomData& r, const std::string& key) {
     }
 }
 
+static void netOnPuzzle(const RoomData& r, const char* part, int value) {
+    if (!netActive()) return;
+    NJson j = netInteractBase("puzzle", r.gx, r.gy);
+    j.set("targetId", part);
+    j.set("uses", value);
+    Net::g_net.broadcastInteract(j);
+}
+
+static void netOnSecret(const RoomData& r, const char* what) {
+    if (!netActive()) return;
+    NJson j = netInteractBase("secret", r.gx, r.gy);
+    j.set("targetId", what);
+    Net::g_net.broadcastInteract(j);
+}
+
+// A teammate's puzzle progress. Values are the full state, so a missed step is repaired by the next one.
+static void netApplyPuzzle(RoomData& r, const std::string& part, int value) {
+    if (r.puzzleSolved) return;
+    PuzzleLayout& p = r.puzzle;
+    const bool here = &r == &curRoom();
+    if (part == "solved") {
+        for (int i = 0; i < p.plateCount; i++) p.plates[i].activated = true;
+        for (int i = 0; i < p.lightCount; i++) p.lights[i].lit = true;
+        markPuzzleSolved(r, "A teammate solved the puzzle!");
+    } else if (part == "plates") {
+        for (int i = 0; i < p.plateCount; i++) p.plates[i].activated = (value >> (p.plates[i].order - 1)) & 1;
+        if (here && value == 0) s_plateHeld = plateAt(p, toInt(s_player.xFx), toInt(s_player.yFx));
+    } else if (part == "lights") {
+        for (int i = 0; i < p.lightCount; i++) p.lights[i].lit = (value >> (p.lights[i].gy * 3 + p.lights[i].gx)) & 1;
+    } else if (part == "simon" && p.simonLen > 0) {
+        p.simonProgress = (uint8_t)clampInt(value, 0, p.simonLen - 1);
+    } else if (part == "simon_play") {
+        if (here) playSimonSequence(r);
+        else p.simonProgress = 0;
+    }
+}
+
 static void netOnShopBuy(RoomData& r, int idx) {
     if (!netActive()) return;
     NJson j = netInteractBase("buy", r.gx, r.gy);
@@ -377,6 +425,31 @@ static uint32_t netPalColor(uint8_t pal) {
 }
 
 // This player's own shots (every origin: weapons, items), listed in the live pstate so teammates can draw all of them
+// The art a shot uses, as the Phaser texture key (some are item icons, stored past the projectile cells)
+static int16_t netShotSprite(const std::string& key) {
+    const int cell = key.rfind("item_", 0) == 0 ? Assets::findItemIconScan(key) : Assets::findProjSpriteScan(key);
+    return (int16_t)(cell - Assets::PROJ_BASE);
+}
+
+static void netPutShotLook(NJson& o, const Projectile& pr) {
+    const char* tex = "proj_orb";
+    if (pr.isBomb) tex = "item_star_bomb";
+    else if (pr.projSpriteIdx >= 0 && pr.projSpriteIdx < Gfx::SkinArt::PROJ_KEY_COUNT) tex = Gfx::SkinArt::PROJ_KEYS[pr.projSpriteIdx];
+    else if (pr.projSpriteIdx == netShotSprite("item_dream_reaper")) tex = "item_dream_reaper";
+    else if (pr.projSpriteIdx == netShotSprite("item_syringe")) tex = "item_syringe";
+    o.set("textureKey", tex);
+    if (pr.scale256 != 256) o.set("scale", (double)pr.scale256 / 256.0);
+    const double spin = pr.boomerang ? 1.1 : (pr.starShatter || pr.isBomb) ? 0.6 : pr.spinQ / 1000.0; // Phaser deg/ms
+    if (spin != 0) o.set("spinSpeed", spin);
+    if (pr.rotToVel) o.set("rotateToVelocity", true);
+}
+
+static void netOrientShot(Projectile& pr, int dtMs) {
+    const int spin = pr.spinQ ? pr.spinQ : pr.boomerang ? 1100 : 0; // a locally replayed boomerang carries no spinQ
+    if (spin) pr.angle = (int16_t)(pr.angle + (int)((int64_t)spin * dtMs * BRAD_FULL / 360000));
+    else if (pr.rotToVel && (pr.vxFx || pr.vyFx)) pr.angle = fxAtan2(pr.vyFx, pr.vxFx);
+}
+
 static NJson netBuildOwnShots() {
     NJson shots = NJson::array();
     int n = 0;
@@ -397,9 +470,8 @@ static NJson netBuildOwnShots() {
         o.set("fromPlayer", true);
         o.set("ownerId", Net::g_net.localPeerId);
         o.set("damage", std::max(1, (int)pr.damage / 4));
-        if (pr.scale256 != 256) o.set("scale", (double)pr.scale256 / 256.0);
+        netPutShotLook(o, pr);
         if (pr.isBomb) o.set("starBomb", true);
-        else if (pr.projSpriteIdx >= 0 && pr.projSpriteIdx < Gfx::SkinArt::PROJ_KEY_COUNT) o.set("textureKey", Gfx::SkinArt::PROJ_KEYS[pr.projSpriteIdx]);
         shots.push(o);
         n++;
     }
@@ -448,7 +520,16 @@ static NJson netBuildPlayerState(float vx, float vy, bool withShots = false) {
     const bool moving = vx * vx + vy * vy > 25.0f;
     j.set("animState", s_player.downed ? "downed" : s_player.dodgeMs > 0 ? "dodge" : moving ? "walk" : "idle");
     j.set("flipX", s_player.flipX);
-    if (withShots) j.set("projectiles", netBuildOwnShots());
+    if (withShots) {
+        j.set("projectiles", netBuildOwnShots());
+        NJson skels = NJson::array(); // flat x, y pairs
+        for (const auto& sk : s_skeletons) {
+            if (!sk.active) continue;
+            skels.push(toInt(sk.xFx));
+            skels.push(toInt(sk.yFx));
+        }
+        j.set("skeletons", skels);
+    }
     return j;
 }
 
@@ -474,8 +555,14 @@ static void netApplyPlayerState(const NJson& st, const std::string& peer) {
         rp.pet = RemotePet{};
         rp.pet.idx = petIdx;
     }
-    rp.gx = (int)st.get("gx").asInt(0);
-    rp.gy = (int)st.get("gy").asInt(0);
+    const int gx = (int)st.get("gx").asInt(0), gy = (int)st.get("gy").asInt(0);
+    if (gx != rp.gx || gy != rp.gy) {
+        rp.nSkels = 0;
+        rp.laserMs = rp.echoMs = 0;
+        rp.prism.active = false;
+    }
+    rp.gx = gx;
+    rp.gy = gy;
     rp.tx = (float)st.get("x").asNumber(88);
     rp.ty = (float)st.get("y").asNumber(88);
     rp.vx = (float)st.get("vx").asNumber(0);
@@ -488,7 +575,7 @@ static void netApplyPlayerState(const NJson& st, const std::string& peer) {
     rp.hp = (int)st.get("hp").asInt(16);
     if (rp.placed && !wasDowned && rp.hp < prevHp) rp.hitFlashMs = 120;
     rp.maxHp = (int)st.get("maxHp").asInt(16);
-    rp.sluggish = rp.burning = rp.acidBurning = rp.giant = false;
+    rp.sluggish = rp.burning = rp.acidBurning = rp.giant = rp.warded = false;
     for (const NJson& s : st.get("statusEffects").items()) {
         if (s.get("remainingMs").asNumber(0) <= 0) continue;
         const std::string sid = s.get("id").asString("");
@@ -496,6 +583,22 @@ static void netApplyPlayerState(const NJson& st, const std::string& peer) {
         else if (sid == "burning") { rp.burning = true; rp.acidBurning = false; }
         else if (sid == "acid_burning") { rp.acidBurning = true; rp.burning = false; }
         else if (sid == "giant") rp.giant = true;
+        else if (sid == "starward") rp.warded = true;
+    }
+    if (st.has("skeletons")) {
+        const auto& sk = st.get("skeletons").items();
+        const int n = std::min((int)sk.size() / 2, MAX_SKELETONS);
+        for (int i = 0; i < n; i++) {
+            rp.skTx[i] = (int16_t)sk[i * 2].asInt(0);
+            rp.skTy[i] = (int16_t)sk[i * 2 + 1].asInt(0);
+            if (i >= rp.nSkels) {
+                rp.skX[i] = rp.skTx[i];
+                rp.skY[i] = rp.skTy[i];
+            }
+        }
+        rp.nSkels = (uint8_t)n;
+    } else if (rp.gx != s_player.gx || rp.gy != s_player.gy) {
+        rp.nSkels = 0;
     }
     rp.downedTimerMs = (int)st.get("downedTimerMs").asInt(0);
     rp.eyeHeld = false;
@@ -573,7 +676,7 @@ static void netEnemyMove(RoomData& r, EnemySpawn& e, int x, int y) {
 }
 
 // A peer that does not simulate the room never lowers enemy HP itself: it shows the hit and asks the room authority to apply the damage.
-static bool netRedirectEnemyDamage(RoomData& r, EnemySpawn& e, int dmgQ4) {
+static bool netRedirectEnemyDamage(RoomData& r, EnemySpawn& e, int dmgQ4, int knockAng) {
     if (!netActive() || !e.uid[0] || netIsRoomAuthority()) return false;
     s_runHurtEnemy = true;
     e.hitFlashMs = 120;
@@ -584,7 +687,8 @@ static bool netRedirectEnemyDamage(RoomData& r, EnemySpawn& e, int dmgQ4) {
     NJson j = netInteractBase("enemy_hit", r.gx, r.gy);
     j.set("targetId", e.uid);
     j.set("uses", (double)dmgQ4 / 4.0);
-    j.set("x", toInt(s_player.xFx));
+    // Phaser's `x` is the knockback angle in radians
+    if (knockAng >= 0) j.set("x", std::round((double)bradToRad(knockAng) * 1000.0) / 1000.0);
     NJson status = NJson::object();
     if (netPutEnemyStatus(status, e)) j.set("status", status);
     Net::g_net.broadcastInteract(j);
@@ -603,7 +707,8 @@ static void netApplyEnemyHit(const NJson& ev) {
     if (gx == s_player.gx && gy == s_player.gy) {
         if (netIsRoomAuthority()) {
             netApplyEnemyStatus(*e, ev.get("status"));
-            damageEnemy(*r, *e, dmgQ4);
+            const double angle = ev.get("x").asNumber(10); // builds before this sent a pixel position: ignore those
+            damageEnemy(*r, *e, dmgQ4, (int16_t)(std::fabs(angle) <= 6.3 ? radToBrad(angle) : -1));
         }
     } else if (Net::g_net.mode == Net::Mode::host) {
         e->hp = (int16_t)(e->hp - dmgQ4);
@@ -750,6 +855,9 @@ static NJson netBuildRoomSync(RoomData& r) {
     return j;
 }
 
+// The Scan lookup, not the memoised find: that one caches by string address, which a received std::string reuses
+static int16_t netProjSpr(const std::string& tex) { return (int16_t)(Assets::findProjSpriteScan(tex) - Assets::PROJ_BASE); }
+
 static void netApplyProjectiles(RoomData& r, const NJson& list) {
     uint32_t seen[24];
     int nSeen = 0;
@@ -781,7 +889,7 @@ static void netApplyProjectiles(RoomData& r, const NJson& list) {
                 pr.burns = sp.get("burns").asBool(false);
                 pr.tint24 = (uint32_t)sp.get("color").asInt(0xffffff);
                 const std::string tex = sp.get("textureKey").asString("proj_orb");
-                pr.projSpriteIdx = projSpr(tex.c_str());
+                pr.projSpriteIdx = netProjSpr(tex);
                 pr.scale256 = (int16_t)std::lround(sp.get("scale").asNumber(1.0) * 256.0);
                 pr.rotToVel = sp.get("rotateToVelocity").asBool(false);
                 found = &pr;
@@ -1110,6 +1218,35 @@ static void netUpdateSyncedProjectile(Projectile& pr, int dt) {
 // ---------------------------------------------------------------------------------------------
 // Downed players / revives / game over
 // ---------------------------------------------------------------------------------------------
+// The co-op syringe: heals the first teammate it reaches (their game applies the heal)
+static bool netSyringeHit(const Projectile& pr, int healAmount) {
+    const int px = toInt(pr.xFx), py = toInt(pr.yFx);
+    for (const auto& kv : s_remote) {
+        const RemotePlayer& rp = kv.second;
+        if (rp.downed || rp.gx != s_player.gx || rp.gy != s_player.gy || iDistSq((int)rp.x - px, (int)rp.y - py) >= 14 * 14) continue;
+        NJson j = netInteractBase("heal", s_player.gx, s_player.gy);
+        j.set("targetId", kv.first);
+        j.set("amount", healAmount);
+        Net::g_net.broadcastInteract(j);
+        g_audio.playSfx(SfxId::heal);
+        spawnBurst((int)rp.x, (int)rp.y, 0x66ffd9, 10);
+        char msg[48];
+        std::snprintf(msg, sizeof(msg), "Healed %.16s (+%d HP)!", rp.name.c_str(), healAmount);
+        showToast(msg, Gfx::COL_MINT);
+        return true;
+    }
+    return false;
+}
+
+// The syringe is only thrown when a living teammate shares the room; otherwise it heals its user
+static bool netAllyInRoom() {
+    if (!netActive()) return false;
+    for (const auto& kv : s_remote) {
+        if (!kv.second.downed && kv.second.gx == s_player.gx && kv.second.gy == s_player.gy) return true;
+    }
+    return false;
+}
+
 static bool netAnyAllyUp() {
     for (const auto& kv : s_remote) {
         if (!kv.second.downed) return true;
@@ -1271,6 +1408,21 @@ static void netHandleInteract(const NJson& ev, const std::string& from) {
             b.ty = (int8_t)ev.get("y").asInt(b.ty);
             if (r == &curRoom()) checkBlockPuzzleSolved(*r);
         }
+    } else if (kind == "puzzle" && r) {
+        netApplyPuzzle(*r, target, (int)ev.get("uses").asInt(0));
+    } else if (kind == "secret" && r) {
+        if (target == "found") {
+            r->visited = true;
+        } else if (!r->secretRevealed) {
+            r->secretRevealed = true;
+            if (r == &curRoom()) {
+                s_solidRoom = nullptr;
+                buildRoomTilemap();
+                g_audio.playSfx(SfxId::unlock);
+                showToast("Secret passage opened!", Gfx::COL_YELLOW);
+            }
+        }
+        redrawSubScreen();
     } else if (kind == "block_reset" && r) {
         for (int i = 0; i < r->puzzle.blockCount; i++) {
             r->puzzle.blocks[i].tx = r->puzzle.blocks[i].initialTx;
@@ -1333,6 +1485,7 @@ static void netApplyWorldSync(const NJson& sync) {
         r->visited = r->visited || rs.get("visited").asBool(false);
         r->secretRevealed = r->secretRevealed || rs.get("secretRevealed").asBool(false);
         r->puzzleSolved = r->puzzleSolved || rs.get("puzzleSolved").asBool(false);
+        r->anvilUsed = r->anvilUsed || rs.get("anvilUsed").asBool(false);
         if (!selfAuth) {
             r->cleared = rs.get("cleared").asBool(r->cleared);
             r->doorsLocked = (s_floor.levelIndex == 6 && r->type == RoomType::boss) ? true : rs.get("doorsLocked").asBool(r->doorsLocked);
@@ -1408,6 +1561,7 @@ static NJson netBuildWorldSync() {
             o.set("secretRevealed", r.secretRevealed);
             o.set("bossDefeated", r.bossDefeated);
             o.set("puzzleSolved", r.puzzleSolved);
+            o.set("anvilUsed", r.anvilUsed);
             NJson crates = NJson::array();
             forEachRoomCrate(r, [&](int i, int tx, int ty) {
                 if (r.brokenCratesMask & (1u << i)) {
@@ -1785,6 +1939,14 @@ static void netUpdate(int dt) {
         return;
     }
     netUpdateRemoteSlashes(dt);
+    for (auto& cb : s_netCbSteps) {
+        if (!cb.active) continue;
+        if (cb.lifeMs > 0) {
+            if ((cb.lifeMs -= dt) <= 0) cb.active = false;
+        } else if ((cb.delayMs -= dt) <= 0) {
+            cb.lifeMs = 280;
+        }
+    }
     for (auto it = s_remote.begin(); it != s_remote.end();) {
         if (!Net::g_net.findPlayer(it->first)) it = s_remote.erase(it);
         else ++it;
@@ -1829,6 +1991,7 @@ static void netUpdate(int dt) {
             rp.y += (py - rp.y) * f;
         }
         netStepCape(rp, dt);
+        if (rp.gx == s_player.gx && rp.gy == s_player.gy) netTickRemoteFx(rp, dt);
         if (rp.pet.idx >= 0 && rp.placed && rp.gx == s_player.gx && rp.gy == s_player.gy) netUpdatePet(curRoom(), rp, dt, (float)now);
         else rp.pet.active = false;
     }
@@ -1992,6 +2155,7 @@ static void netDrawRemotePlayers(int camX, int camY, uint32_t restoreTint) {
         Gfx::g_renderer.setPlayerTintRgb(rp.sluggish && !rp.downed ? 0x55ff88 : (rp.acidBurning && !rp.downed ? 0xc3f58a : rp.burning && !rp.downed ? 0xffbe85 : (useSkin || rp.tint == 0xFFFFFF ? 0 : rp.tint)));
         Gfx::g_renderer.drawTopPlayer((int)std::lround(rp.x) - camX, (int)std::lround(rp.y) - camY, frame, rp.flipX, rp.hitFlashMs > 0, rp.giant && !rp.downed, rp.skin);
                 if (flames) netDrawFlames(rp, camX, camY, (int64_t)s_fxClockMs, 1);
+        if (rp.warded && !rp.downed) Gfx::g_renderer.drawTopWardRing((int)std::lround(rp.x) - camX, (int)std::lround(rp.y) - camY);
     }
     Gfx::g_renderer.setPlayerTintRgb(restoreTint);
 
@@ -2081,13 +2245,14 @@ static void netOnAnvilUse(RoomData& r) {
 struct RemoteSlash {
     SlashFx fx;
     int x = 0, y = 0;
+    int delayMs = 0;
     std::string peer;
     bool active = false;
 };
 static constexpr int MAX_REMOTE_SLASHES = 6;
 static RemoteSlash s_remoteSlashes[MAX_REMOTE_SLASHES];
 
-static void netAddRemoteSlash(const SlashFx& fx, int x, int y, const std::string& peer) {
+static void netAddRemoteSlash(const SlashFx& fx, int x, int y, const std::string& peer, int delayMs = 0) {
     RemoteSlash* slot = &s_remoteSlashes[0];
     for (auto& s : s_remoteSlashes) {
         if (!s.active) { slot = &s; break; }
@@ -2096,6 +2261,7 @@ static void netAddRemoteSlash(const SlashFx& fx, int x, int y, const std::string
     slot->fx = fx;
     slot->x = x;
     slot->y = y;
+    slot->delayMs = delayMs;
     slot->peer = peer;
     slot->active = true;
 }
@@ -2103,6 +2269,7 @@ static void netAddRemoteSlash(const SlashFx& fx, int x, int y, const std::string
 static void netUpdateRemoteSlashes(int dt) {
     for (auto& s : s_remoteSlashes) {
         if (!s.active) continue;
+        if (s.delayMs > 0) { s.delayMs -= dt; continue; }
         s.fx.timerMs -= dt;
         if (s.fx.timerMs <= 0) s.active = false;
     }
@@ -2110,12 +2277,72 @@ static void netUpdateRemoteSlashes(int dt) {
 
 static void netRenderRemoteSlashes(int camX, int camY) {
     for (const auto& s : s_remoteSlashes) {
-        if (!s.active) continue;
+        if (!s.active || s.delayMs > 0) continue;
         int x = s.x, y = s.y;
         auto it = s_remote.find(s.peer);
         if (it != s_remote.end()) { x = (int)std::lround(it->second.x); y = (int)std::lround(it->second.y); }
         renderSlashFx(s.fx, x - camX, y - camY);
     }
+}
+
+// Where a teammate's Haunter's Eye beam stops: the first wall or enemy
+static void netBeamEnd(const RoomData& r, const RemotePlayer& rp, int& ex, int& ey) {
+    const int px = (int)std::lround(rp.x), py = (int)std::lround(rp.y);
+    const fx32 c = fxCos(rp.laserAngle), s = fxSin(rp.laserAngle);
+    for (int d = 8; d <= rp.laserRange; d += 4) {
+        ex = px + toInt(c * d);
+        ey = py + toInt(s * d);
+        if (wWallMargin(r, ex, ey, 0)) return;
+        for (int i = 0; i < r.enemyCount; i++) {
+            const auto& e = r.enemies[i];
+            const int rad = e.isBoss ? 14 : 9;
+            if (e.alive && iDistSq(e.x - ex, e.y - ey) < rad * rad) return;
+        }
+    }
+}
+
+static void netRenderRemoteFx(int camX, int camY) {
+    if (!netActive()) return;
+    for (const auto& cb : s_netCbSteps) wDrawTremorStep(cb, camX, camY);
+    const RoomData& r = curRoom();
+    int skBase = -1;
+    for (const auto& kv : s_remote) {
+        const RemotePlayer& rp = kv.second;
+        if (rp.gx != s_player.gx || rp.gy != s_player.gy) continue;
+        const int px = (int)std::lround(rp.x), py = (int)std::lround(rp.y);
+        for (int i = 0; i < rp.nSkels; i++) {
+            const int x = (int)rp.skX[i] - camX, y = (int)rp.skY[i] - camY;
+            if (skBase < 0) skBase = Assets::findEnemySprite("ally_skeleton");
+            Gfx::g_renderer.drawTopEnemy(x, y, skBase, (s_frame >> 4) & 1, rp.skFlip[i], false);
+        }
+        if (rp.laserMs > 0 && !rp.downed) {
+            int ex = px, ey = py;
+            netBeamEnd(r, rp, ex, ey);
+            wDrawLaser(px - camX, py - camY, ex - camX, ey - camY);
+        }
+        if (rp.prism.active) wDrawPrism(rp.prism, px, py, camX, camY);
+        if (rp.echoMs > 0) wDrawEchoWaves(rp.echoX - camX, rp.echoY - camY, rp.echoAngle, 660 - rp.echoMs);
+    }
+}
+
+// Advances a teammate's weapon effects and skeletons
+static void netTickRemoteFx(RemotePlayer& rp, int dt) {
+    const float k = 1.0f - std::exp(-(float)dt * 0.022f);
+    for (int i = 0; i < rp.nSkels; i++) {
+        const float dx = rp.skTx[i] - rp.skX[i];
+        if (std::fabs(dx) > 1.0f) rp.skFlip[i] = dx < 0;
+        rp.skX[i] += dx * k;
+        rp.skY[i] += (rp.skTy[i] - rp.skY[i]) * k;
+    }
+    if (rp.laserMs > 0) rp.laserMs -= dt;
+    if (rp.echoMs > 0) rp.echoMs -= dt;
+    PrismBeam& b = rp.prism;
+    if (!b.active) return;
+    if (b.chargeMs > 0) {
+        b.chargeMs -= dt;
+        return;
+    }
+    if ((b.activeMs -= dt) <= 0) b.active = false;
 }
 
 // Visual-only shots fly straight and vanish on walls / after their life (bouncing off them when they bounce, bombs blow up); they never
@@ -2129,8 +2356,10 @@ static void netUpdateVisualProjectile(Projectile& pr, RoomData& r) {
         pr.yFx += (pr.netTyFx - pr.yFx) / 6;
         pr.netTxFx += vx;
         pr.netTyFx += vy;
+        netOrientShot(pr, warpDt(frameDtMs()));
         return;
     }
+    netOrientShot(pr, warpDt(frameDtMs()));
     if (pr.boomerang && !pr.returning && pr.lifeMs <= 600) { // boomerangs turn around halfway
         pr.returning = true;
         pr.vxFx = -pr.vxFx;
@@ -2202,11 +2431,11 @@ static void netApplyPeerProjectiles(const std::string& peer, int gx, int gy, con
                     pr.yFx = toFx(y);
                     pr.damage = 0;
                     pr.isBomb = sp.get("starBomb").asBool(false);
-                    pr.tint24 = (uint32_t)sp.get("color").asInt(0xffffff);
-                    std::string tex = sp.get("textureKey").asString("proj_orb");
-                    if (tex.rfind("proj_", 0) != 0 && tex.rfind("particle_", 0) != 0) tex = "proj_orb"; // item art etc. has no projectile cell
-                    pr.projSpriteIdx = projSpr(tex.c_str());
+                    const uint32_t color = (uint32_t)sp.get("color").asInt(0xffffff);
+                    pr.tint24 = color == 0xffffff ? 0 : color;
+                    pr.projSpriteIdx = netShotSprite(sp.get("textureKey").asString("proj_orb"));
                     pr.scale256 = (int16_t)std::lround(sp.get("scale").asNumber(1.0) * 256.0);
+                    pr.spinQ = (int16_t)std::lround(sp.get("spinSpeed").asNumber(0) * 1000.0);
                     pr.rotToVel = sp.get("rotateToVelocity").asBool(false);
                     found = &pr;
                     break;
@@ -2383,10 +2612,14 @@ static void netReplayRemoteAttack(const NJson& ev, const std::string& peer) {
         }
         return;
     }
-    if (st == WStyle::beam_prism) {
-        const int len = wWallRayReach(r, x, y, c, s, w->range, 3);
-        for (int d = 8; d <= len; d += 24) spawnFireParticles(x + toInt(c * d), y + toInt(s * d), 1);
-        spawnFireParticles(x + toInt(c * len), y + toInt(s * len), 1);
+    if (st == WStyle::beam_prism) { // held: keep the beam up while their attacks keep coming
+        auto it = s_remote.find(peer);
+        if (it == s_remote.end()) return;
+        RemotePlayer& rp = it->second;
+        if (rp.laserMs <= 0) g_audio.playSfx(SfxId::laser_powerup);
+        rp.laserMs = 300; // held attacks are repeated every 100 ms
+        rp.laserAngle = ang;
+        rp.laserRange = (int16_t)w->range;
         return;
     }
     const bool melee = st == WStyle::melee_arc || st == WStyle::heavy_slam || st == WStyle::heavy_sword || st == WStyle::echo_blade ||
@@ -2421,6 +2654,25 @@ static void netReplayRemoteAttack(const NJson& ev, const std::string& peer) {
         if (st == WStyle::lightning_horn) {
             wSpawnBolt(x, y, x + toInt(c * 40), y + toInt(s * 40));
         }
+        if (wid == "cloudbreaker") {
+            triggerShake(110, 2);
+            for (auto& cb : s_netCbSteps) cb.active = false;
+            wCloudbreakerLayout(r, x, y, ang, s_netCbSteps, MAX_NET_CB_STEPS);
+        }
+        auto it = s_remote.find(peer);
+        if (st == WStyle::echo_blade && it != s_remote.end()) { // sonic waves, then a second ghost swing
+            RemotePlayer& rp = it->second;
+            rp.echoMs = 660;
+            rp.echoX = (int16_t)x;
+            rp.echoY = (int16_t)y;
+            rp.echoAngle = ang;
+            SlashFx echo;
+            echo.angle = ang;
+            echo.timerMs = 140;
+            echo.range = std::min(64, std::max(18, (int)w->range));
+            echo.color = 0xc084fc;
+            netAddRemoteSlash(echo, x, y, peer, 220);
+        }
         return;
     }
 
@@ -2442,8 +2694,13 @@ static void netReplayRemoteAttack(const NJson& ev, const std::string& peer) {
         spawnBurst(x + toInt(c * len), y + toInt(s * len), 0x6ef3ff, 5);
         return;
     }
-    if (st == WStyle::necromancy_staff) { g_audio.playSfx(SfxId::necromancy); return; }
-    if (st == WStyle::prism_bounce) { g_audio.playSfx(SfxId::laser_powerup); return; }
+    if (st == WStyle::necromancy_staff) { g_audio.playSfx(SfxId::necromancy); return; } // skeletons come in their pstate
+    if (st == WStyle::prism_bounce) {
+        g_audio.playSfx(SfxId::laser_powerup);
+        auto it = s_remote.find(peer);
+        if (it != s_remote.end()) it->second.prism = { true, 500, 250, ang, (int16_t)w->range, 0, 0, 0 };
+        return;
+    }
 
     // Every other weapon fires projectiles: reuse the local firing code from the teammate's position and aim
     const fx32 sx = s_player.xFx, sy = s_player.yFx;

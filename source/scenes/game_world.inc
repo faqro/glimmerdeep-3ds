@@ -44,6 +44,7 @@ static int s_wSpikeCount = 0;
 static int s_spikePinnedMs = 0;
 
 static int s_plateCooldownMs = 0;
+static int s_plateHeld = -1;
 static int s_blockPushCooldownMs = 0;
 struct BlockAnim { int16_t fromX, fromY; int16_t ms; };
 static BlockAnim s_blockAnim[3];
@@ -114,8 +115,7 @@ static int worldRoomCenterX(const RoomData& r) { return (r.widthTiles * TILE_SIZ
 static int worldRoomCenterY(const RoomData& r) { return (r.heightTiles * TILE_SIZE) / 2; }
 
 // RoomData loot insertion (Phaser spawnRoomLoot): position is clamped 24px inside the walls.
-static void worldSpawnLoot(LootKind kind, int x, int y, const char* itemId, int amount) {
-    RoomData& r = curRoom();
+static void worldSpawnLootIn(RoomData& r, LootKind kind, int x, int y, const char* itemId, int amount) {
     int roomW = r.widthTiles * TILE_SIZE, roomH = r.heightTiles * TILE_SIZE;
     int cx = clampInt(x, 24, roomW - 24 > 24 ? roomW - 24 : 24);
     int cy = clampInt(y, 24, roomH - 24 > 24 ? roomH - 24 : 24);
@@ -134,6 +134,10 @@ static void worldSpawnLoot(LootKind kind, int x, int y, const char* itemId, int 
         r.loot[r.lootCount++] = ls;
         netTagLoot(r, r.loot[r.lootCount - 1]);
     }
+}
+
+static void worldSpawnLoot(LootKind kind, int x, int y, const char* itemId, int amount) {
+    worldSpawnLootIn(curRoom(), kind, x, y, itemId, amount);
 }
 
 static void worldSpawnRandomItem(int x, int y) {
@@ -177,6 +181,7 @@ static void worldOnEnterRoom() {
     s_wSpikeCount = 0;
     s_spikePinnedMs = 0;
     s_plateCooldownMs = 0;
+    s_plateHeld = -1;
     s_blockPushCooldownMs = 0;
     s_simonPlaying = false;
     s_simonElapsedMs = 0;
@@ -231,21 +236,31 @@ static void onRoomCleared() {
     redrawSubScreen();
 }
 
-static void solvePuzzle(RoomData& r, const char* message) {
+// Shared by the local solver and a teammate's "puzzle" message; online only the host spawns the one reward
+static void markPuzzleSolved(RoomData& r, const char* message) {
     if (r.puzzleSolved) return;
     r.puzzleSolved = true;
     r.cleared = true;
-    g_audio.playSfx(SfxId::puzzle_success);
-    worldToast(message);
+    if (&r == &curRoom()) {
+        g_audio.playSfx(SfxId::puzzle_success);
+        worldToast(message);
+    }
+    if (netActive() && Net::g_net.mode != Net::Mode::host) return;
     SeededRandom rng = makeWorldRng();
     if (r.type == RoomType::secret) {
-        worldSpawnLoot(LootKind::chest, 88, 88, rollSecretChestItemId(rng), 0);
-        worldSpawnLoot(LootKind::shard, 64, 88, nullptr, scaleShardAmount(5));
-        worldSpawnLoot(LootKind::shard, 112, 88, nullptr, scaleShardAmount(5));
+        worldSpawnLootIn(r, LootKind::chest, 88, 88, rollSecretChestItemId(rng), 0);
+        worldSpawnLootIn(r, LootKind::shard, 64, 88, nullptr, scaleShardAmount(5));
+        worldSpawnLootIn(r, LootKind::shard, 112, 88, nullptr, scaleShardAmount(5));
     } else {
         const char* itemId = (s_isTutorial && r.tutorialStep == 6) ? "star_bomb" : rollRandomItemId(rng, true);
-        worldSpawnLoot(LootKind::item, 88, 88, itemId, 0);
+        worldSpawnLootIn(r, LootKind::item, 88, 88, itemId, 0);
     }
+}
+
+static void solvePuzzle(RoomData& r, const char* message) {
+    if (r.puzzleSolved) return;
+    netOnPuzzle(r, "solved", 0);
+    markPuzzleSolved(r, message);
 }
 
 static void worldBuyShopItem(int idx) {
@@ -410,14 +425,35 @@ static void updatePuzzleBlocks(RoomData& r) {
 // ---------------------------------------------------------------------------------------------
 // Pressure plates
 // ---------------------------------------------------------------------------------------------
+static int plateAt(const PuzzleLayout& p, int px, int py) {
+    for (int i = 0; i < p.plateCount; i++) {
+        if (iDistSq(px - (p.plates[i].tx * 16 + 8), py - (p.plates[i].ty * 16 + 8)) < 12 * 12) return i;
+    }
+    return -1;
+}
+
+static int plateMask(const PuzzleLayout& p) {
+    int mask = 0;
+    for (int i = 0; i < p.plateCount; i++) if (p.plates[i].activated) mask |= 1 << (p.plates[i].order - 1);
+    return mask;
+}
+
+static int lightMask(const PuzzleLayout& p) {
+    int mask = 0;
+    for (int i = 0; i < p.lightCount; i++) if (p.lights[i].lit) mask |= 1 << (p.lights[i].gy * 3 + p.lights[i].gx);
+    return mask;
+}
+
 static void updatePuzzlePlates(RoomData& r) {
     if ((r.type != RoomType::puzzle && r.type != RoomType::secret) || r.puzzleSolved || s_plateCooldownMs > 0) return;
     if (r.puzzleKind != PuzzleKind::plates) return;
     PuzzleLayout& p = r.puzzle;
     int px = toInt(s_player.xFx), py = toInt(s_player.yFx);
+    // A teammate reset the plates under this player: ignore that plate until they step off it
+    if (s_plateHeld >= 0 && plateAt(p, px, py) != s_plateHeld) s_plateHeld = -1;
     for (int i = 0; i < p.plateCount; i++) {
         PuzzlePlate& pl = p.plates[i];
-        if (iDistSq(px - (pl.tx * 16 + 8), py - (pl.ty * 16 + 8)) >= 12 * 12) continue;
+        if (i == s_plateHeld || iDistSq(px - (pl.tx * 16 + 8), py - (pl.ty * 16 + 8)) >= 12 * 12) continue;
         if (pl.activated) continue;
         int nextOrder = 1;
         for (int j = 0; j < p.plateCount; j++) if (p.plates[j].activated) nextOrder++;
@@ -425,6 +461,7 @@ static void updatePuzzlePlates(RoomData& r) {
         if (pl.order == nextOrder) {
             pl.activated = true;
             g_audio.playSfx(SfxId::pickup);
+            netOnPuzzle(r, "plates", plateMask(p));
             bool all = true;
             for (int j = 0; j < p.plateCount; j++) if (!p.plates[j].activated) all = false;
             if (all) solvePuzzle(r, "Puzzle solved!");
@@ -434,6 +471,9 @@ static void updatePuzzlePlates(RoomData& r) {
             char msg[48];
             std::snprintf(msg, sizeof(msg), "Wrong order! Step 1 -> ... -> %d", p.plateCount);
             worldToast(msg, 9);
+            // Online, a player left standing there mustn't keep resetting everyone's progress
+            if (netActive()) s_plateHeld = i;
+            netOnPuzzle(r, "plates", 0);
         }
         break;
     }
@@ -656,6 +696,7 @@ static bool worldInteract() {
                     if (d <= 1) pz.lights[j].lit = !pz.lights[j].lit;
                 }
                 g_audio.playSfx(SfxId::pickup);
+                netOnPuzzle(r, "lights", lightMask(pz));
                 bool all = true;
                 for (int j = 0; j < pz.lightCount; j++) if (!pz.lights[j].lit) all = false;
                 if (all) solvePuzzle(r, "Runes aligned! Secret unlocked!");
@@ -667,6 +708,7 @@ static bool worldInteract() {
     // 6e. Arcane Memory (Simon) runes
     if (r.puzzleKind == PuzzleKind::memory_simon && pz.simonLen > 0 && !s_simonPlaying) {
         if (iDistSq(px - (5 * 16 + 8), py - (5 * 16 + 8)) < 20 * 20) {
+            netOnPuzzle(r, "simon_play", 0);
             playSimonSequence(r);
             return true;
         }
@@ -675,6 +717,7 @@ static bool worldInteract() {
                 s_simonRuneLitMs[i] = 220;
                 if (pz.simonSeq[pz.simonProgress] == i) {
                     pz.simonProgress++;
+                    netOnPuzzle(r, "simon", pz.simonProgress);
                     g_audio.playSfx(SfxId::pickup);
                     spawnBurst(kSimonRuneTx[i] * 16 + 8, kSimonRuneTy[i] * 16 + 8, kSimonRuneColor[i], 6);
                     if (pz.simonProgress >= pz.simonLen) {
@@ -686,6 +729,7 @@ static bool worldInteract() {
                     }
                 } else {
                     pz.simonProgress = 0;
+                    netOnPuzzle(r, "simon", 0);
                     g_audio.playSfx(SfxId::hit);
                     worldToast("Wrong rune! Center [A] to replay", 9);
                 }

@@ -137,6 +137,8 @@ struct CloudbreakerStep {
 };
 static constexpr int MAX_CB_STEPS = 18;
 static CloudbreakerStep s_cbSteps[MAX_CB_STEPS];
+static constexpr int MAX_NET_CB_STEPS = 9;
+static CloudbreakerStep s_netCbSteps[MAX_NET_CB_STEPS]; // a teammate's: only shown
 static uint32_t s_cbHitMask = 0;
 
 struct CometTrailNode {
@@ -192,7 +194,9 @@ static void netOnShopBuy(RoomData& r, int idx);
 static void netOnSpikeArmed(int idx);
 static void netOnBlockMoved(int idx, int ntx, int nty);
 static void netOnBlocksReset();
-static bool netRedirectEnemyDamage(RoomData& r, EnemySpawn& e, int dmgQ4);
+static void netOnPuzzle(const RoomData& r, const char* part, int value);
+static void netOnSecret(const RoomData& r, const char* what);
+static bool netRedirectEnemyDamage(RoomData& r, EnemySpawn& e, int dmgQ4, int knockAng);
 static bool netOnLocalZeroHp();
 static bool netReviveAlly(const char* itemId, int amountHp, bool all);
 static void netReviveLongestDownedOnBossDefeat();
@@ -205,6 +209,9 @@ static void netBroadcastItemFx(const char* itemId, int x = -1, int y = -1, int t
 static void netBroadcastHeldAttack(int dt);
 static void netUpdate(int dt);
 static void netRenderRemoteSlashes(int camX, int camY);
+static void netRenderRemoteFx(int camX, int camY);
+static bool netAllyInRoom();
+static bool netSyringeHit(const Projectile& pr, int healAmount);
 static void netRenderRemoteEyeTrails(int camX, int camY);
 static void netUpdateVisualProjectile(Projectile& pr, RoomData& r);
 static void netReplayRemoteAttack(const Net::Json& ev, const std::string& peer);
@@ -870,6 +877,7 @@ static void enterRoomPx(int gx, int gy, int spawnX, int spawnY) {
     resetItemRoomState();
     resetTransientEffects();
     for (auto& cb : s_cbSteps) cb.active = false;
+    for (auto& cb : s_netCbSteps) cb.active = false;
     for (auto& cn : s_cometNodes) cn.active = false;
     s_cometTrailActiveMs = 0;
     s_cometTrailAccumMs = 0;
@@ -881,6 +889,8 @@ static void enterRoomPx(int gx, int gy, int spawnX, int spawnY) {
     RoomData& r = curRoom();
     const bool firstVisit = !r.visited;
     r.visited = true;
+    // A hidden room someone walks into shows on everyone's map
+    if (firstVisit && r.type == RoomType::secret) netOnSecret(r, "found");
     worldOnEnterRoom();
     initFireflies(r);
 
@@ -889,7 +899,10 @@ static void enterRoomPx(int gx, int gy, int spawnX, int spawnY) {
         for (int ry = 0; ry < GRID_SIZE; ry++) {
             for (int rx = 0; rx < GRID_SIZE; rx++) {
                 RoomData& sr = s_floor.rooms[ry][rx];
-                if (sr.exists && sr.type == RoomType::secret) sr.secretRevealed = true;
+                if (sr.exists && sr.type == RoomType::secret && !sr.secretRevealed) {
+                    sr.secretRevealed = true;
+                    netOnSecret(sr, "wall");
+                }
             }
         }
     }
@@ -2603,6 +2616,7 @@ void gameSceneUpdate() {
             }
             else if (!pr.fromPlayer && (pr.sporeBurst || pr.slimeSplatter)) enemyProjExpire(pr);
             else if (pr.bubbled) spawnBurst(toInt(pr.xFx), toInt(pr.yFx), 0x6ef3ff, 4);
+            else if (pr.healAmount) spawnPersistentFloorItem("syringe", toInt(pr.xFx), toInt(pr.yFx), 1); // missed: keep it
             pr.active = false;
             continue;
         }
@@ -2957,45 +2971,11 @@ void gameSceneRender() {
         }
     }
 
-    if (s_beamActive) {
-        int dx = s_beamEndX - px;
-        int dy = s_beamEndY - py;
-        int dist = iSqrt32(dx * dx + dy * dy);
-        int16_t bAng = fxAtan2(toFx(dy), toFx(dx));
-        int steps = (dist + 9) / 10;
-        if (steps < 1) steps = 1;
-        for (int s = 1; s <= steps; s++) {
-            int bx = px + (dx * s) / steps - camX;
-            int by = py + (dy * s) / steps - camY;
-            Gfx::g_renderer.drawTopLaserSeg(bx, by, bAng);
-        }
-        Gfx::g_renderer.drawTopLaserFlare(s_beamEndX - camX, s_beamEndY - camY);
-    }
+    if (s_beamActive) wDrawLaser(px - camX, py - camY, s_beamEndX - camX, s_beamEndY - camY);
 
     renderWeaponFx(camX, camY, px, py);
 
-    if (s_echoWaveTimerMs > 0) {
-        // 3 staggered 45-deg sonic wave ripple arcs expanding 14px -> 88px over 480ms (Cubic.Out)
-        int elapsedAll = 660 - s_echoWaveTimerMs;
-        int ox = s_echoOriginX - camX;
-        int oy = s_echoOriginY - camY;
-        int sparkSpr = (int)(Assets::findProjSprite("particle_spark") - Assets::PROJ_BASE);
-        int shardSpr = (int)(Assets::findProjSprite("proj_shard") - Assets::PROJ_BASE);
-        for (int ring = 0; ring < 3; ring++) {
-            int rt = elapsedAll - ring * 90;
-            if (rt < 0 || rt >= 480) continue;
-            int u = (rt * 256) / 480;
-            int inv = 256 - u;
-            int ease = 256 - (((inv * inv) >> 8) * inv) / 256; // Cubic.Out
-            int rad = 14 + (74 * ease) / 256;
-            for (int k = -4; k <= 4; k++) {
-                int16_t a = (int16_t)(s_echoAngle + k * 512); // +/- 22.5 deg (45 deg total arc)
-                int rx0 = ox + toInt(fxCos(a) * rad);
-                int ry0 = oy + toInt(fxSin(a) * rad);
-                Gfx::g_renderer.drawTopProj(rx0, ry0, (k & 1) ? sparkSpr : shardSpr, (int16_t)(a + BRAD_FULL / 4), true);
-            }
-        }
-    }
+    if (s_echoWaveTimerMs > 0) wDrawEchoWaves(s_echoOriginX - camX, s_echoOriginY - camY, s_echoAngle, 660 - s_echoWaveTimerMs);
 
     {
         SlashFx lf;
@@ -3015,15 +2995,8 @@ void gameSceneRender() {
     }
 
     // Cloudbreaker Growing Tremor Circles (drawn beneath entities)
-    for (const auto& cb : s_cbSteps) {
-        if (!cb.active || cb.lifeMs <= 0) continue;
-        int t = 280 - cb.lifeMs;
-        int u = (t * 256) / 280;
-        int inv = 256 - u;
-        int ease = 256 - (inv * inv) / 256; // Quad.easeOut
-        int scale256 = 256 + (141 * ease) / 256; // 1.0x -> 1.55x
-        Gfx::g_renderer.drawTopTremorCircle(cb.x - camX, cb.y - camY, scale256);
-    }
+    for (const auto& cb : s_cbSteps) wDrawTremorStep(cb, camX, camY);
+    netRenderRemoteFx(camX, camY);
 
     // Falling Meteors & Impact Blazes (Meteor Whistle: Phaser-exact rocky meteor + diagonal trail + shadow/warning ring + 52px ground blaze)
     for (const auto& m : s_meteors) {

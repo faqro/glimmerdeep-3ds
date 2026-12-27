@@ -191,6 +191,7 @@ static bool tryOpenAdjacentSecretWall(int x, int y) {
     if (!isNearClosedSecretWall(x, y)) return false;
     RoomData& r = curRoom();
     r.secretRevealed = true;
+    netOnSecret(r, "wall");
     sfxUnlock();
     itemBurst(x, y, 0xffe066, 12);
     showToast("Secret passage opened!", Gfx::COL_YELLOW);
@@ -329,6 +330,17 @@ static void useConsumable(int slotIdx) {
         itemBurst(px, py, 0xff5d8f, 8);
         std::snprintf(msg, sizeof(msg), "+%d HP!", heal);
         showToast(msg, Gfx::COL_ROSE);
+    } else if (cid == "syringe" && netAllyInRoom()) {
+        // With a teammate in the room the syringe is thrown and heals whoever it hits (Phaser healsAlly shot)
+        const int16_t spr = (int16_t)(Assets::findItemIcon("item_syringe") - Assets::PROJ_BASE);
+        sfxShoot();
+        s_consumableShot = true;
+        spawnPlayerProj(s_player.aimAngle, 240, 0, 1400, 0, false, false, false, spr);
+        s_consumableShot = false;
+        for (auto& pr : s_projs) {
+            if (pr.active && !pr.visualOnly && pr.projSpriteIdx == spr) pr.healAmount = (int8_t)(lunar ? 5 : 3);
+        }
+        netBroadcastItemFx("syringe_shot");
     } else if (cid == "syringe") {
         int heal = lunar ? 5 : 3;
         healPlayer(heal);
